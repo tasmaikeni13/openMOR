@@ -1,0 +1,81 @@
+#pragma once
+
+#include "board.hpp"
+#include "eval.hpp"
+#include "tt.hpp"
+#include <atomic>
+#include <chrono>
+
+namespace openmor {
+
+struct SearchLimits {
+    int64_t wtime = -1;
+    int64_t btime = -1;
+    int64_t winc  = 0;
+    int64_t binc  = 0;
+    int movestogo = 0;
+    int64_t movetime = -1;
+    int max_depth = MAX_PLY - 4;
+    uint64_t max_nodes = 0;
+    bool infinite = false;
+};
+
+struct SearchStats {
+    uint64_t nodes = 0;
+    uint64_t qnodes = 0;
+    int seldepth = 0;
+    int fragility_overrides = 0;
+};
+
+struct SearchResult {
+    Move best_move = MOVE_NONE;
+    Move ponder_move = MOVE_NONE;
+    Score score = 0;
+    int depth = 0;
+    SearchStats stats{};
+};
+
+class Searcher {
+public:
+    explicit Searcher(TranspositionTable& tt);
+
+    void set_params(const TalParams& p) { params_ = p; }
+    const TalParams& params() const { return params_; }
+    void request_stop() { stop_.store(true, std::memory_order_relaxed); }
+    void clear_heuristics();
+
+    SearchResult think(Board& board, const SearchLimits& limits, bool uci_output = true);
+
+private:
+    TranspositionTable& tt_;
+    TalParams params_{};
+
+    std::atomic<bool> stop_{false};
+    std::chrono::steady_clock::time_point start_time_;
+    int64_t soft_limit_ms_ = 0;
+    int64_t hard_limit_ms_ = 0;
+    uint64_t max_nodes_ = 0;
+    SearchStats stats_{};
+
+    Move killers_[MAX_PLY][2]{};
+    Move countermoves_[2][64][64]{};
+    int16_t history_[2][64][64]{};
+    Move pv_table_[MAX_PLY][MAX_PLY]{};
+    int pv_len_[MAX_PLY]{};
+    Move move_stack_[MAX_PLY]{};
+    EvalSummary eval_stack_[MAX_PLY]{};
+
+    bool check_stop();
+    Score negamax(Board& board, int depth, int ply, Score alpha, Score beta, bool cutnode, int tal_ext_budget);
+    Score qsearch(Board& board, int ply, int qply, Score alpha, Score beta);
+
+    int score_move(const Board& board, Move m, Move tt_move, int ply, Color us, Square enemy_ksq, bool king_hot) const;
+    bool is_attacking_move(const Board& board, Move m, Color us, Square enemy_ksq) const;
+    bool is_sacrifice_move(const Board& board, Move m) const;
+    void update_history(Color us, Move m, int bonus);
+
+    // Dark Forest / Defense-Fragility analysis at root
+    int compute_fragility_bonus(Board& board, Move cand, int probe_depth, Score raw_score);
+};
+
+} // namespace openmor

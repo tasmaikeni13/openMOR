@@ -1,0 +1,13 @@
+# Toolchain & downloaded binaries (kept local)
+tools/
+data/matches/
+build/
+*.exe
+*.o
+*.obj
+*.pdb
+*.pgn
+*.log
+__pycache__/
+*.pyc
+.pytest_cache/
