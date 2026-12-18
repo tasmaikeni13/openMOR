@@ -63,8 +63,8 @@ OpenMOR compiles cleanly with C++20 on GCC/Clang/MinGW with AVX2 and BMI2:
 .\build.ps1
 
 # Linux / macOS
-g++ -std=c++20 -O3 -march=native -mavx2 -mbmi2 -pthread -I src `
-    src/main.cpp src/attacks.cpp src/board.cpp src/eval.cpp src/search.cpp src/nnue.cpp `
+g++ -std=c++20 -O3 -march=native -mavx2 -mbmi2 -pthread -I src \
+    src/main.cpp src/attacks.cpp src/board.cpp src/eval.cpp src/search.cpp src/nnue.cpp \
     -o openmor
 ```
 
