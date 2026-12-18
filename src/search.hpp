@@ -5,6 +5,7 @@
 #include "tt.hpp"
 #include <atomic>
 #include <chrono>
+#include <vector>
 
 namespace openmor {
 
@@ -24,7 +25,7 @@ struct SearchStats {
     uint64_t nodes = 0;
     uint64_t qnodes = 0;
     int seldepth = 0;
-    int fragility_overrides = 0;
+    int sharp_tiebreaks = 0;
 };
 
 struct SearchResult {
@@ -60,22 +61,26 @@ private:
     Move killers_[MAX_PLY][2]{};
     Move countermoves_[2][64][64]{};
     int16_t history_[2][64][64]{};
+    int16_t cap_history_[12][64][6]{};
+    std::vector<int16_t> cont_history_;
+
     Move pv_table_[MAX_PLY][MAX_PLY]{};
     int pv_len_[MAX_PLY]{};
     Move move_stack_[MAX_PLY]{};
+    Piece piece_stack_[MAX_PLY]{};
     EvalSummary eval_stack_[MAX_PLY]{};
+    Move excluded_stack_[MAX_PLY]{};
 
     bool check_stop();
-    Score negamax(Board& board, int depth, int ply, Score alpha, Score beta, bool cutnode, int tal_ext_budget);
+    Score negamax(Board& board, int depth, int ply, Score alpha, Score beta, bool cutnode);
     Score qsearch(Board& board, int ply, int qply, Score alpha, Score beta);
 
-    int score_move(const Board& board, Move m, Move tt_move, int ply, Color us, Square enemy_ksq, bool king_hot) const;
+    int score_move(const Board& board, Move m, Move tt_move, int ply, Color us, Square enemy_ksq) const;
     bool is_attacking_move(const Board& board, Move m, Color us, Square enemy_ksq) const;
-    bool is_sacrifice_move(const Board& board, Move m) const;
     void update_history(Color us, Move m, int bonus);
-
-    // Dark Forest / Defense-Fragility analysis at root
-    int compute_fragility_bonus(Board& board, Move cand, int probe_depth, Score raw_score);
+    void update_cont_history(int ply, Piece p, Square to, int bonus);
+    void update_cap_history(Piece p, Square to, PieceType cap_pt, int bonus);
+    int get_cont_history(int ply, Piece p, Square to) const;
 };
 
 } // namespace openmor

@@ -57,8 +57,9 @@ class StyleStats:
     score_pct: float = 0.0
     win_pct: float = 0.0
     draw_pct: float = 0.0
-    sac_games_pct: float = 0.0
-    sac_wins_pct: float = 0.0
+    sac_games_pct: float = 0.0      # Sacrifices in games NOT lost (wins or draws)
+    sac_wins_pct: float = 0.0       # % of wins featuring a genuine sacrifice
+    sac_attempts_pct: float = 0.0   # All multi-ply material drops (including losses)
     early_sac_pct: float = 0.0
     queen_sac_games: int = 0
     major_sac_games: int = 0   # >= 4 pawns
@@ -74,7 +75,8 @@ class StyleStats:
 def analyze_pgn(pgn_path: Path, target_substring: str) -> StyleStats:
     stats = StyleStats(engine=target_substring)
     win_lengths: list[int] = []
-    sac_game_cnt = 0
+    sac_attempt_cnt = 0
+    sac_sound_cnt = 0
     sac_win_cnt = 0
     early_sac_cnt = 0
     short_wins = 0
@@ -144,14 +146,18 @@ def analyze_pgn(pgn_path: Path, target_substring: str) -> StyleStats:
 
                 diff = material_cp(board, our_color) - material_cp(board, ~our_color)
                 mat_diffs.append(diff)
-                if diff > max_mat_adv:
-                    max_mat_adv = diff
 
                 if mover == our_color:
                     if gives_check:
                         our_checks += 1
                     if move.to_square in kring and moved_piece and moved_piece.piece_type != chess.PAWN:
                         our_kring += 1
+
+            # Track settled material advantage (minimum across consecutive plies so mid-capture sequences don't count)
+            for i in range(len(mat_diffs) - 1):
+                settled = min(mat_diffs[i], mat_diffs[i + 1])
+                if settled > max_mat_adv:
+                    max_mat_adv = settled
 
             # Analyze multi-ply sustained sacrifices:
             # At ply i (after our move), our material drops by >= 2 relative to before our move (or prev stable)
@@ -191,17 +197,19 @@ def analyze_pgn(pgn_path: Path, target_substring: str) -> StyleStats:
                                 earliest_sac_ply = i
 
             if max_sac_depth >= 2:
-                sac_game_cnt += 1
-                if won:
-                    sac_win_cnt += 1
-                if earliest_sac_ply is not None and earliest_sac_ply <= 40:
-                    early_sac_cnt += 1
-                if q_sac:
-                    stats.queen_sac_games += 1
-                elif max_sac_depth >= 4:
-                    stats.major_sac_games += 1
-                else:
-                    stats.minor_sac_games += 1
+                sac_attempt_cnt += 1
+                if won or drew:
+                    sac_sound_cnt += 1
+                    if won:
+                        sac_win_cnt += 1
+                    if earliest_sac_ply is not None and earliest_sac_ply <= 40:
+                        early_sac_cnt += 1
+                    if q_sac:
+                        stats.queen_sac_games += 1
+                    elif max_sac_depth >= 4:
+                        stats.major_sac_games += 1
+                    else:
+                        stats.minor_sac_games += 1
 
             if drew and (max_mat_adv >= 2 or full_moves <= 25):
                 bad_draws += 1
@@ -214,7 +222,8 @@ def analyze_pgn(pgn_path: Path, target_substring: str) -> StyleStats:
         stats.score_pct = round(100.0 * (stats.wins + 0.5 * stats.draws) / g, 2)
         stats.win_pct = round(100.0 * stats.wins / g, 2)
         stats.draw_pct = round(100.0 * stats.draws / g, 2)
-        stats.sac_games_pct = round(100.0 * sac_game_cnt / g, 2)
+        stats.sac_games_pct = round(100.0 * sac_sound_cnt / g, 2)
+        stats.sac_attempts_pct = round(100.0 * sac_attempt_cnt / g, 2)
         stats.early_sac_pct = round(100.0 * early_sac_cnt / g, 2)
         stats.short_wins_pct = round(100.0 * short_wins / g, 2)
         stats.bad_draws_pct = round(100.0 * bad_draws / g, 2)
@@ -224,10 +233,10 @@ def analyze_pgn(pgn_path: Path, target_substring: str) -> StyleStats:
         stats.sac_wins_pct = round(100.0 * sac_win_cnt / stats.wins, 2)
         stats.avg_win_moves = round(sum(win_lengths) / len(win_lengths), 1)
 
-    # Composite OpenMOR Aggression Index (0..100+ intuitive style score)
+    # Composite OpenMOR Aggression Index (rewards sound/winning sacrifices, not blunders!)
     stats.tal_aggression_index = round(
-        stats.sac_games_pct * 1.4
-        + stats.early_sac_pct * 1.2
+        stats.sac_games_pct * 1.6
+        + stats.early_sac_pct * 1.4
         + stats.short_wins_pct * 0.8
         + stats.avg_kring_entries_per_game * 2.2
         + stats.avg_checks_per_game * 1.5
@@ -250,7 +259,7 @@ def main() -> int:
     else:
         print(f"=== Style Telemetry: {stats.engine} ({stats.games} games) ===")
         print(f"W/D/L: {stats.wins}/{stats.draws}/{stats.losses} | Score: {stats.score_pct}% | Draw%: {stats.draw_pct}%")
-        print(f"Sacrifice Games: {stats.sac_games_pct}% | Sac Wins: {stats.sac_wins_pct}% | Early Sacs (<=20m): {stats.early_sac_pct}%")
+        print(f"Sound Sac Games: {stats.sac_games_pct}% (Attempts: {stats.sac_attempts_pct}%) | Sac Wins: {stats.sac_wins_pct}% | Early Sacs (<=20m): {stats.early_sac_pct}%")
         print(f"Sac Tiers (2-3p / 4-7p / Q): {stats.minor_sac_games} / {stats.major_sac_games} / {stats.queen_sac_games}")
         print(f"Short Wins (<=38m): {stats.short_wins_pct}% | Avg Win Moves: {stats.avg_win_moves} | Bad Draws: {stats.bad_draws_pct}%")
         print(f"Checks/Game: {stats.avg_checks_per_game} | King-Ring Entries/Game: {stats.avg_kring_entries_per_game}")

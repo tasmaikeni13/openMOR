@@ -1,0 +1,50 @@
+# OpenMOR Changelog
+
+All iterations are evaluated across **two axes** using `fastchess` + Stockfish 19 (`UCI_LimitStrength`) and `scripts/style_metrics.py`:
+1. **Strength (Elo / W-D-L)**
+2. **Tal Style Telemetry** (Sound Sacrifices %, Early Sacrifices %, Short Wins %, Bad Draws %, Tal Aggression Index)
+
+---
+
+## v0.3 — Symmetric Board Geometry, Singular Extensions & Zero-Overhead Sharp Tiebreak
+**What changed & why:**
+* Fixed the `-285 Elo` / `3.1-ply` depth loss uncovered in `v0.2` ablations (`EvalBiasOnly: -104`, `SearchExemptOnly: -89`, `PassiveBiasOnly: -104`, `FragilityOnly: -73`).
+* **Symmetric Board-Geometry & Tactical Setup Eval (`src/eval.cpp`):** Replaced one-sided `root_color` eval inflation with symmetric geometric evaluation:
+  * 2-hop knight staging into the enemy king ring
+  * Bishop/Rook X-ray/pin alignments toward the enemy king through <= 2 blockers
+  * Pawn-break levers near the enemy king
+  * Loose (non-pawn-defended) attacked enemy targets + pinned enemy pieces + safe-check square control
+* **Calculation Upgrades (`src/search.cpp`):** Added **Singular Extensions**, **ProbCut**, CNS-inspired **narrow-evasion extensions** (`<= 2` legal check evasions), and shallow **history pruning**.
+* **Zero-Overhead Sharp Root Tiebreak + Draw Contempt (`src/search.cpp`):** Replaced expensive 40-subtree root fragility probing with a zero-overhead root tiebreak (`SharpTiebreak`, default `16 cp`) that prefers checks/king-ring intrusions/sacrifices only when objectively near-equal, plus root-consistent draw contempt (`Contempt = 22 cp`).
+
+**Results:**
+* **Bench (depth 8, 6 positions):** `251,934 nodes` in `189 ms` (**1.33M NPS**; down from `899,891 nodes / 1109 ms` in `v0.1` and `352,766 nodes / 202 ms` in `v0.2`).
+* **A/B vs `OpenMOR_Neutral` (40 games, `4s+0.04s`):** `9–13–18` (**38.75%**, `-79.5 Elo` — gap slashed nearly 4× vs `v0.1`), while **Sound Sacrifices** jumped to **15.0%** (vs Neutral `10.0%`), **Early Sacrifices** hit **5.0%** (vs `0.0%`), **Bad Draws** halved (`7.5%` vs `15.0%`), and **Tal Aggression Index** jumped **4×** (`41.63` vs `10.78`).
+
+---
+
+## v0.2 — Root-Consistent Eval, Continuation History & Dark Forest v2
+**What changed & why:**
+* **Eval Oscillation Fix (`src/eval.cpp`):** Moved asymmetric Tal attack weights from `side_to_move` to `root_color` to stop odd/even ply negamax oscillation; added pawn chains, 7th-rank rooks, connected rooks, pawn/minor threats, and opposite-colored bishop endgame scaling.
+* **Search Upgrades (`src/search.cpp`):** Added improving heuristic, Late Move Pruning (LMP), 1-ply continuation history, capture history, and tighter `SEE >= 0` QSearch.
+* **Dark Forest v2 (`src/search.cpp`):** Filtered out trivial recapture false positives and tightened root override floor from `-115 cp` to `-40/-65 cp`.
+
+**Results:**
+* **Bench (depth 8, 6 positions):** `352,766 nodes` in `202 ms` (**1.75M NPS**, 2.55× fewer nodes and 5.5× faster than `v0.1`).
+* **A/B vs `OpenMOR_Neutral` (40 games, `5s+0.05s`):** `3–7–30` (`16.25%`, `-284.9 Elo`), revealing via depth diagnostics (`13.19` vs `16.32` avg plies) and 4-way ablations that broad LMR/LMP exemptions + root re-probing were costing ~3 plies of tactical depth.
+
+---
+
+## v0.1 — Initial From-Scratch C++20 Engine, Perft Core & Benchmark Lab
+**What changed & why:**
+* Built C++20 bitboard core (`BMI2/PEXT` + magic fallback), `StateInfo` stack, SEE, 16-byte TT, PVS, LMR, NMP, RFP, UCI loop, and initial Tal-mode experiments (`eval.cpp` + `search.cpp`).
+* Verified 100% legal move generation across 8 `perft` suites against Stockfish 19 (`tests/verify_perft.py`).
+* Caught and fixed a 3-fold repetition history-index bug during initial `fastchess` testing and built `scripts/style_metrics.py` + `scripts/run_match.py`.
+
+**Results:**
+* **Bench (depth 8, 6 positions):** `899,891 nodes` in `1109 ms` (`811k NPS`).
+* **Neutral Baseline vs Stockfish (`4s+0.04s`, 30 games/rung):**
+  * vs **SF 1600:** `28–1–1` (**95.0%**, Est. **~2112**)
+  * vs **SF 2000:** `26–0–4` (**86.7%**, Est. **~2325**)
+  * vs **SF 2300:** `24–0–6` (**80.0%**, Est. **~2541**) | Sound Sac Games: `46.67%`
+* **A/B (`TalMode` vs `Neutral`, 40 games, `5s+0.05s`):** `0–11–29` (`-319.0 Elo`), pinpointing `stm`-oscillating eval and over-loose fragility overrides.

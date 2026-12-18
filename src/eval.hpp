@@ -5,21 +5,16 @@
 namespace openmor {
 
 struct TalParams {
-    // Set tal_mode = false for a clean neutral baseline (v0) during A/B experiments
+    // Set tal_mode = false for plain baseline during A/B comparisons
     bool tal_mode = true;
 
-    // Evaluation / style parameters (all exposed via UCI for tuning)
-    int attack_weight_pct   = 145;  // Multiplier (%) on our king-ring attack vs enemy
-    int storm_weight_pct    = 140;  // Pawn storm toward enemy king
-    int mobility_weight_pct = 115;  // Active piece mobility bonus
-    int contempt_cp         = 35;   // Draw avoidance / tension bonus
-    int queen_keep_bonus    = 25;   // Bonus for keeping queens on when attacking
+    // Symmetric dynamic evaluation scaling (never hallucinates asymmetrically)
+    int dynamic_attack_pct  = 120; // Symmetric scaling (%) on king-ring danger
+    int geometry_weight_pct = 120; // Symmetric scaling (%) on batteries, 2-hop knights, loose targets
+    int contempt_cp         = 22;  // Draw-avoidance contempt (applied strictly on draw nodes)
 
-    // Search-level Tal mechanics
-    int fragility_bonus_max = 65;   // Max cp bonus at MIN/root nodes for narrow/fragile enemy defense
-    int sac_lmr_exempt      = 1;    // Exempt sacrifices / king-zone intrusions from LMR
-    int attack_extend       = 1;    // Extend forcing king-attack / only-move sequences
-    int passive_prune_bias  = 1;    // Prune passive retreats harder when attacking
+    // Root tactical tiebreak (zero extra search cost): prefer sharp attacking/sacrificial moves within margin
+    int sharp_tiebreak_cp   = 16;
 };
 
 struct EvalSummary {

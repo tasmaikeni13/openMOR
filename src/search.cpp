@@ -16,7 +16,7 @@ void init_lmr() {
     lmr_initialized = true;
     for (int d = 1; d < 64; ++d) {
         for (int m = 1; m < 64; ++m) {
-            LMR_TABLE[d][m] = int(0.65 + std::log(double(d)) * std::log(double(m)) / 2.15);
+            LMR_TABLE[d][m] = int(0.75 + std::log(double(d)) * std::log(double(m)) / 2.05);
         }
     }
 }
@@ -30,9 +30,20 @@ int mvv_lva(const Board& board, Move m) {
     return score;
 }
 
+inline size_t cont_idx(Piece pp, Square pto, Piece cp, Square cto) {
+    return (((size_t(pp) * 64 + size_t(pto)) * 12 + size_t(cp)) * 64) + size_t(cto);
+}
+
+inline int16_t apply_gravity(int16_t cur, int bonus) {
+    int c = std::clamp(bonus, -400, 400);
+    int v = int(cur) + c * 32 - (int(cur) * std::abs(c)) / 512;
+    return int16_t(std::clamp(v, -16384, 16384));
+}
+
 } // namespace
 
-Searcher::Searcher(TranspositionTable& tt) : tt_(tt) {
+Searcher::Searcher(TranspositionTable& tt)
+    : tt_(tt), cont_history_(12ULL * 64 * 12 * 64, 0) {
     init_lmr();
     clear_heuristics();
 }
@@ -41,9 +52,13 @@ void Searcher::clear_heuristics() {
     std::memset(killers_, 0, sizeof(killers_));
     std::memset(countermoves_, 0, sizeof(countermoves_));
     std::memset(history_, 0, sizeof(history_));
+    std::memset(cap_history_, 0, sizeof(cap_history_));
+    std::fill(cont_history_.begin(), cont_history_.end(), 0);
     std::memset(pv_table_, 0, sizeof(pv_table_));
     std::memset(pv_len_, 0, sizeof(pv_len_));
     std::memset(move_stack_, 0, sizeof(move_stack_));
+    std::memset(excluded_stack_, 0, sizeof(excluded_stack_));
+    for (int i = 0; i < MAX_PLY; ++i) piece_stack_[i] = NO_PIECE;
 }
 
 bool Searcher::check_stop() {
@@ -83,22 +98,28 @@ bool Searcher::is_attacking_move(const Board& board, Move m, Color us, Square en
     return false;
 }
 
-bool Searcher::is_sacrifice_move(const Board& board, Move m) const {
-    if (is_castle(m)) return false;
-    return !board.see_ge(m, -40);
+int Searcher::get_cont_history(int ply, Piece p, Square to) const {
+    if (ply <= 0 || p == NO_PIECE) return 0;
+    Piece prev_p = piece_stack_[ply - 1];
+    Move prev_m = move_stack_[ply - 1];
+    if (prev_p == NO_PIECE || prev_m == MOVE_NONE) return 0;
+    return int(cont_history_[cont_idx(prev_p, move_to(prev_m), p, to)]);
 }
 
 int Searcher::score_move(const Board& board, Move m, Move tt_move, int ply,
-                         Color us, Square enemy_ksq, bool king_hot) const {
+                         Color us, Square enemy_ksq) const {
     if (m == tt_move) return 10'000'000;
+
+    Piece p = board.piece_on(move_from(m));
+    Square to = move_to(m);
 
     if (is_tactical(m)) {
         bool good = board.see_ge(m, 0);
-        int mv = mvv_lva(board, m);
+        Piece victim = board.piece_on(to);
+        PieceType cap_pt = is_ep(m) ? PAWN : piece_type(victim);
+        int ch = (p != NO_PIECE && cap_pt != PT_NONE) ? int(cap_history_[p][to][cap_pt]) : 0;
+        int mv = mvv_lva(board, m) + ch / 8;
         if (good) return 5'000'000 + mv;
-        if (params_.tal_mode && (KING_RING_BB[~us][enemy_ksq] & sq_bb(move_to(m)))) {
-            return 1'200'000 + mv; // Keep king-zone sacrificial captures well ahead of junk
-        }
         return -500'000 + mv;
     }
 
@@ -114,11 +135,9 @@ int Searcher::score_move(const Board& board, Move m, Move tt_move, int ply,
         }
     }
 
-    int score = int(history_[us][move_from(m)][move_to(m)]);
-    if (params_.tal_mode) {
-        if (is_attacking_move(board, m, us, enemy_ksq)) {
-            score += king_hot ? 24'000 : 8'000;
-        }
+    int score = int(history_[us][move_from(m)][to]) + get_cont_history(ply, p, to);
+    if (params_.tal_mode && (KING_RING_BB[~us][enemy_ksq] & sq_bb(to))) {
+        score += 3'000; // Gentle ordering preference without distorting history
     }
     return score;
 }
@@ -126,10 +145,21 @@ int Searcher::score_move(const Board& board, Move m, Move tt_move, int ply,
 void Searcher::update_history(Color us, Move m, int bonus) {
     Square from = move_from(m);
     Square to = move_to(m);
-    int val = history_[us][from][to];
-    int clamped = std::clamp(bonus, -400, 400);
-    val += clamped * 32 - (val * std::abs(clamped)) / 512;
-    history_[us][from][to] = int16_t(std::clamp(val, -16384, 16384));
+    history_[us][from][to] = apply_gravity(history_[us][from][to], bonus);
+}
+
+void Searcher::update_cont_history(int ply, Piece p, Square to, int bonus) {
+    if (ply <= 0 || p == NO_PIECE) return;
+    Piece prev_p = piece_stack_[ply - 1];
+    Move prev_m = move_stack_[ply - 1];
+    if (prev_p == NO_PIECE || prev_m == MOVE_NONE) return;
+    size_t idx = cont_idx(prev_p, move_to(prev_m), p, to);
+    cont_history_[idx] = apply_gravity(cont_history_[idx], bonus);
+}
+
+void Searcher::update_cap_history(Piece p, Square to, PieceType cap_pt, int bonus) {
+    if (p == NO_PIECE || cap_pt == PT_NONE) return;
+    cap_history_[p][to][cap_pt] = apply_gravity(cap_history_[p][to][cap_pt], bonus);
 }
 
 Score Searcher::qsearch(Board& board, int ply, int qply, Score alpha, Score beta) {
@@ -141,6 +171,10 @@ Score Searcher::qsearch(Board& board, int ply, int qply, Score alpha, Score beta
 
     if (ply >= MAX_PLY - 1) return evaluate(board, params_);
     if (board.is_repetition(ply) || board.halfmove_clock() >= 100 || board.is_material_draw()) {
+        if (params_.tal_mode) {
+            int c = params_.contempt_cp / 2;
+            return (ply & 1) ? c : -c;
+        }
         return SCORE_DRAW;
     }
 
@@ -155,7 +189,7 @@ Score Searcher::qsearch(Board& board, int ply, int qply, Score alpha, Score beta
     MoveList list;
     board.generate_pseudo_legal(list, in_chk ? GEN_ALL : GEN_CAPTURES);
 
-    // Also include checks on qply == 0 when not in check (catches hidden tactical forks/mates)
+    // Checks on qply == 0 catch sharp tactical combinations & king hunts
     if (!in_chk && qply == 0) {
         MoveList quiets;
         board.generate_pseudo_legal(quiets, GEN_QUIETS);
@@ -165,14 +199,9 @@ Score Searcher::qsearch(Board& board, int ply, int qply, Score alpha, Score beta
     }
 
     int scores[MAX_MOVES];
-    Color us = board.side_to_move();
-    Square enemy_ksq = board.king_sq(~us);
     for (int i = 0; i < list.size(); ++i) {
         Move m = list.moves[i];
         scores[i] = is_tactical(m) ? (100000 + mvv_lva(board, m)) : 50000;
-        if (params_.tal_mode && (KING_RING_BB[~us][enemy_ksq] & sq_bb(move_to(m)))) {
-            scores[i] += 5000;
-        }
     }
 
     int legal_cnt = 0;
@@ -189,23 +218,23 @@ Score Searcher::qsearch(Board& board, int ply, int qply, Score alpha, Score beta
         ++legal_cnt;
 
         if (!in_chk) {
-            // Delta pruning (widened if Tal mode & hitting king zone)
             int cap_val = is_ep(m) ? PIECE_VALUES[PAWN]
                         : (board.piece_on(move_to(m)) != NO_PIECE
                                ? PIECE_VALUES[piece_type(board.piece_on(move_to(m)))]
                                : 0);
             int promo_val = is_promotion(m) ? PIECE_VALUES[promo_type(m)] : 0;
-            int margin = params_.tal_mode ? 320 : 200;
-            if (!board.gives_check(m) && stand_pat + cap_val + promo_val + margin < alpha) {
+            if (!board.gives_check(m) && stand_pat + cap_val + promo_val + 200 < alpha) {
                 continue;
             }
-            if (is_tactical(m) && !board.see_ge(m, params_.tal_mode ? -60 : 0) && !board.gives_check(m)) {
+            if (is_tactical(m) && !board.see_ge(m, 0) && !board.gives_check(m)) {
                 continue;
             }
         }
 
+        Piece moved_p = board.piece_on(move_from(m));
         board.make_move(m);
         move_stack_[ply] = m;
+        piece_stack_[ply] = moved_p;
         Score s = -qsearch(board, ply + 1, qply + 1, -beta, -alpha);
         board.unmake_move(m);
 
@@ -220,7 +249,7 @@ Score Searcher::qsearch(Board& board, int ply, int qply, Score alpha, Score beta
     return alpha;
 }
 
-Score Searcher::negamax(Board& board, int depth, int ply, Score alpha, Score beta, bool cutnode, int tal_ext_budget) {
+Score Searcher::negamax(Board& board, int depth, int ply, Score alpha, Score beta, bool cutnode) {
     pv_len_[ply] = 0;
 
     if (check_stop()) return alpha;
@@ -235,80 +264,120 @@ Score Searcher::negamax(Board& board, int depth, int ply, Score alpha, Score bet
     bool root_node = (ply == 0);
     bool pv_node = (beta - alpha > 1);
     bool in_chk = board.in_check();
+    Move excluded = excluded_stack_[ply];
 
     if (!root_node) {
         if (ply >= MAX_PLY - 1) return evaluate(board, params_);
         if (board.is_repetition(ply) || board.halfmove_clock() >= 100 || board.is_material_draw()) {
+            if (params_.tal_mode) {
+                int c = params_.contempt_cp / 2;
+                return (ply & 1) ? c : -c;
+            }
             return SCORE_DRAW;
         }
-        // Mate distance pruning
         alpha = std::max(alpha, -SCORE_MATE + ply);
         beta  = std::min(beta,  SCORE_MATE - ply - 1);
         if (alpha >= beta) return alpha;
     }
 
-    // TT Probe
+    // TT Probe (skip TT cutoff during singular verification when excluded != MOVE_NONE)
     bool tt_hit = false;
     TTEntry* tte = tt_.probe(board.key(), tt_hit);
-    Move tt_move = tt_hit ? tte->move : MOVE_NONE;
-    if (tt_hit && !pv_node && tte->depth >= depth) {
-        Score tt_score = score_from_tt(tte->score, ply);
-        Bound b = tte->bound();
-        if (b == BOUND_EXACT ||
-            (b == BOUND_LOWER && tt_score >= beta) ||
-            (b == BOUND_UPPER && tt_score <= alpha)) {
-            return tt_score;
+    Move tt_move = (tt_hit && excluded == MOVE_NONE) ? tte->move : MOVE_NONE;
+    Score tt_score_val = tt_hit ? score_from_tt(tte->score, ply) : SCORE_NONE;
+    Bound tt_bound = tt_hit ? tte->bound() : BOUND_NONE;
+    int tt_depth = tt_hit ? int(tte->depth) : 0;
+
+    if (tt_hit && excluded == MOVE_NONE && !pv_node && tt_depth >= depth) {
+        if (tt_bound == BOUND_EXACT ||
+            (tt_bound == BOUND_LOWER && tt_score_val >= beta) ||
+            (tt_bound == BOUND_UPPER && tt_score_val <= alpha)) {
+            return tt_score_val;
         }
     }
 
     EvalSummary ev = evaluate_full(board, params_);
     eval_stack_[ply] = ev;
     Score static_eval = (tt_hit && tte->static_eval != 0) ? Score(tte->static_eval) : ev.score;
+    bool improving = (!in_chk && ply >= 2 && eval_stack_[ply].score > eval_stack_[ply - 2].score);
+
     Color us = board.side_to_move();
     Color them = ~us;
     Square enemy_ksq = board.king_sq(them);
     int our_danger = ev.king_danger[us];
-    int enemy_danger = ev.king_danger[them];
-    bool king_hot = (enemy_danger >= 50);
 
-    // Razoring
-    if (!pv_node && !in_chk && depth <= 2 && static_eval + 180 * depth < alpha) {
-        Score qs = qsearch(board, ply, 0, alpha, beta);
-        if (qs <= alpha) return qs;
-    }
+    if (excluded == MOVE_NONE) {
+        // Razoring
+        if (!pv_node && !in_chk && depth <= 2 && static_eval + 180 * depth < alpha) {
+            Score qs = qsearch(board, ply, 0, alpha, beta);
+            if (qs <= alpha) return qs;
+        }
 
-    // Reverse Futility Pruning (disabled when our own king is under serious fire)
-    if (!pv_node && !in_chk && depth <= 7 && our_danger < 75 &&
-        static_eval - 85 * depth >= beta && std::abs(beta) < SCORE_MATE_IN) {
-        return static_eval;
-    }
+        // Reverse Futility Pruning
+        if (!pv_node && !in_chk && depth <= 7 && our_danger < 75 &&
+            static_eval - (85 - 20 * int(improving)) * depth >= beta && std::abs(beta) < SCORE_MATE_IN) {
+            return static_eval;
+        }
 
-    // Null Move Pruning (disabled under high danger to our king)
-    if (!pv_node && !in_chk && depth >= 3 && static_eval >= beta &&
-        our_danger < 85 && board.has_non_pawn_material(us) &&
-        (ply == 0 || move_stack_[ply - 1] != MOVE_NONE)) {
-        int R = 3 + depth / 4 + std::min(2, (static_eval - beta) / 200);
-        board.make_null_move();
-        move_stack_[ply] = MOVE_NONE;
-        Score null_score = -negamax(board, depth - R, ply + 1, -beta, -beta + 1, !cutnode, tal_ext_budget);
-        board.unmake_null_move();
-        if (stop_.load(std::memory_order_relaxed)) return alpha;
-        if (null_score >= beta) {
-            return (null_score >= SCORE_MATE_IN) ? beta : null_score;
+        // Null Move Pruning
+        if (!pv_node && !in_chk && depth >= 3 && static_eval >= beta &&
+            our_danger < 85 && board.has_non_pawn_material(us) &&
+            (ply == 0 || move_stack_[ply - 1] != MOVE_NONE)) {
+            int R = 3 + depth / 4 + std::min(2, (static_eval - beta) / 200);
+            board.make_null_move();
+            move_stack_[ply] = MOVE_NONE;
+            piece_stack_[ply] = NO_PIECE;
+            Score null_score = -negamax(board, depth - R, ply + 1, -beta, -beta + 1, !cutnode);
+            board.unmake_null_move();
+            if (stop_.load(std::memory_order_relaxed)) return alpha;
+            if (null_score >= beta) {
+                return (null_score >= SCORE_MATE_IN) ? beta : null_score;
+            }
+        }
+
+        // ProbCut: deep capture/promotion exceeding beta + margin reliably cuts off
+        if (!pv_node && !in_chk && depth >= 5 && std::abs(beta) < SCORE_MATE_IN) {
+            Score pc_beta = beta + 180;
+            int pc_depth = depth - 4;
+            MoveList pc_caps;
+            board.generate_pseudo_legal(pc_caps, GEN_CAPTURES);
+            for (Move cm : pc_caps) {
+                if (!board.is_legal(cm) || !board.see_ge(cm, pc_beta - static_eval)) continue;
+                Piece mp = board.piece_on(move_from(cm));
+                board.make_move(cm);
+                move_stack_[ply] = cm;
+                piece_stack_[ply] = mp;
+                Score ps = -qsearch(board, ply + 1, 0, -pc_beta, -pc_beta + 1);
+                if (ps >= pc_beta) {
+                    ps = -negamax(board, pc_depth, ply + 1, -pc_beta, -pc_beta + 1, !cutnode);
+                }
+                board.unmake_move(cm);
+                if (stop_.load(std::memory_order_relaxed)) return alpha;
+                if (ps >= pc_beta) return ps;
+            }
         }
     }
 
-    // Internal Iterative Reductions (if no TT move on deep node)
-    if (depth >= 4 && tt_move == MOVE_NONE && !in_chk) {
+    // Internal Iterative Reductions
+    if (depth >= 4 && tt_move == MOVE_NONE && !in_chk && excluded == MOVE_NONE) {
         --depth;
     }
 
     MoveList list;
     board.generate_pseudo_legal(list, GEN_ALL);
 
+    // Count legal moves fast when in check (enables CNS-inspired narrow-evasion extension)
+    int legal_total = 0;
+    if (in_chk) {
+        for (Move lm : list) {
+            if (board.is_legal(lm)) ++legal_total;
+        }
+        if (legal_total == 0) return -SCORE_MATE + ply;
+    }
+
     int scores[MAX_MOVES];
     for (int i = 0; i < list.size(); ++i) {
-        scores[i] = score_move(board, list.moves[i], tt_move, ply, us, enemy_ksq, king_hot);
+        scores[i] = score_move(board, list.moves[i], tt_move, ply, us, enemy_ksq);
     }
 
     Move best_move = MOVE_NONE;
@@ -318,6 +387,12 @@ Score Searcher::negamax(Board& board, int depth, int ply, Score alpha, Score bet
     int moves_searched = 0;
     Move quiets_tried[MAX_MOVES];
     int quiet_cnt = 0;
+    Move caps_tried[MAX_MOVES];
+    int cap_cnt = 0;
+
+    // Track sharp root candidate scores for zero-overhead Tal tiebreaking
+    Move root_sharp_best = MOVE_NONE;
+    Score root_sharp_score = -SCORE_INF;
 
     for (int i = 0; i < list.size(); ++i) {
         int best_idx = i;
@@ -328,70 +403,102 @@ Score Searcher::negamax(Board& board, int depth, int ply, Score alpha, Score bet
         std::swap(scores[i], scores[best_idx]);
 
         Move m = list.moves[i];
+        if (m == excluded) continue;
         if (!board.is_legal(m)) continue;
         ++legal_moves;
 
         bool tactical = is_tactical(m);
         bool gives_chk = board.gives_check(m);
-        bool att_move = params_.tal_mode && is_attacking_move(board, m, us, enemy_ksq);
-        bool is_sac = params_.tal_mode && is_sacrifice_move(board, m);
 
-        // Futility pruning (never prune checks or Tal attacking moves!)
-        if (!root_node && !pv_node && !in_chk && !tactical && !gives_chk && !att_move &&
-            depth <= 6 && moves_searched > 0 && static_eval + 95 * depth <= alpha &&
+        // Late Move Pruning (LMP)
+        if (!root_node && !pv_node && !in_chk && !tactical && !gives_chk &&
+            depth <= 3 && moves_searched >= (3 + depth * depth) / (improving ? 1 : 2)) {
+            continue;
+        }
+
+        // Futility pruning
+        if (!root_node && !pv_node && !in_chk && !tactical && !gives_chk &&
+            depth <= 6 && moves_searched > 0 && static_eval + 90 * depth <= alpha &&
             std::abs(alpha) < SCORE_MATE_IN) {
             continue;
         }
 
-        // Extension logic
+        // History pruning at very shallow depth for terrible quiet moves
+        if (!root_node && !pv_node && !in_chk && !tactical && !gives_chk &&
+            depth <= 2 && moves_searched >= 4 && scores[i] < -2000 * depth) {
+            continue;
+        }
+
+        // Extensions: Check + Forced Single/Double Evasion + Singular Extensions!
         int ext = 0;
-        if (gives_chk) {
+        if (gives_chk && board.see_ge(m, -100)) {
             ext = 1;
-        } else if (params_.tal_mode && params_.attack_extend && tal_ext_budget > 0 &&
-                   (att_move && is_sac && enemy_danger >= 80)) {
-            ext = 1;
+        } else if (in_chk && legal_total <= 2 && depth >= 2) {
+            ext = 1; // CNS-style narrow evasion cascade
+        } else if (!root_node && excluded == MOVE_NONE && m == tt_move &&
+                   depth >= 7 && tt_depth >= depth - 3 &&
+                   (tt_bound == BOUND_LOWER || tt_bound == BOUND_EXACT) &&
+                   std::abs(tt_score_val) < SCORE_MATE_IN) {
+            Score sing_beta = tt_score_val - 2 * depth;
+            excluded_stack_[ply] = m;
+            Score sing_score = negamax(board, (depth - 1) / 2, ply, sing_beta - 1, sing_beta, cutnode);
+            excluded_stack_[ply] = MOVE_NONE;
+            if (stop_.load(std::memory_order_relaxed)) return alpha;
+            if (sing_score < sing_beta) {
+                ext = 1;
+            } else if (sing_beta >= beta) {
+                return sing_beta; // Multi-cut
+            }
         }
 
         int new_depth = depth - 1 + ext;
-        int next_budget = tal_ext_budget - (ext && !gives_chk ? 1 : 0);
 
         if (!tactical && quiet_cnt < MAX_MOVES) quiets_tried[quiet_cnt++] = m;
+        if (tactical && cap_cnt < MAX_MOVES) caps_tried[cap_cnt++] = m;
 
+        Piece moved_p = board.piece_on(move_from(m));
         board.make_move(m);
         tt_.prefetch(board.key());
         move_stack_[ply] = m;
+        piece_stack_[ply] = moved_p;
 
         Score score = -SCORE_INF;
         if (moves_searched == 0) {
-            score = -negamax(board, new_depth, ply + 1, -beta, -alpha, false, next_budget);
+            score = -negamax(board, new_depth, ply + 1, -beta, -alpha, false);
         } else {
             int R = 0;
-            if (depth >= 3 && moves_searched >= (pv_node ? 4 : 2) && !in_chk && (!tactical || (params_.tal_mode && !board.see_ge(m, 0) && !att_move))) {
+            if (depth >= 3 && moves_searched >= (pv_node ? 4 : 2) && !in_chk && !tactical) {
                 R = LMR_TABLE[std::min(63, depth)][std::min(63, moves_searched)];
                 if (pv_node) R -= 1;
                 if (gives_chk) R -= 1;
                 if (cutnode) R += 1;
-
-                if (params_.tal_mode && params_.sac_lmr_exempt) {
-                    if (att_move || (is_sac && enemy_danger >= 40)) {
-                        R = std::max(0, R - 2);
-                    } else if (params_.passive_prune_bias && king_hot && !tactical) {
-                        R += 1;
-                    }
-                }
+                if (!improving) R += 1;
                 R = std::clamp(R, 0, std::max(0, new_depth - 1));
             }
 
-            // Reduced zero-window search
-            score = -negamax(board, new_depth - R, ply + 1, -alpha - 1, -alpha, true, next_budget);
-
-            // Re-search at full depth if LMR failed high
-            if (R > 0 && score > alpha) {
-                score = -negamax(board, new_depth, ply + 1, -alpha - 1, -alpha, !cutnode, next_budget);
-            }
-            // Re-search with full window on PV node
-            if (pv_node && score > alpha && score < beta) {
-                score = -negamax(board, new_depth, ply + 1, -beta, -alpha, false, next_budget);
+            // At root in TalMode, use slightly wider probe around best score to detect sharp alternatives within sharp_tiebreak_cp
+            if (root_node && params_.tal_mode && params_.sharp_tiebreak_cp > 0 &&
+                depth >= 5 && std::abs(alpha) < SCORE_MATE_IN &&
+                (gives_chk || is_attacking_move(board, m, us, enemy_ksq) || !board.see_ge(m, 0))) {
+                Score probe_alpha = alpha - params_.sharp_tiebreak_cp;
+                score = -negamax(board, new_depth - R, ply + 1, -probe_alpha - 1, -probe_alpha, true);
+                if (R > 0 && score > probe_alpha) {
+                    score = -negamax(board, new_depth, ply + 1, -beta, -probe_alpha, false);
+                } else if (score > probe_alpha && score < beta) {
+                    score = -negamax(board, new_depth, ply + 1, -beta, -probe_alpha, false);
+                }
+                if (!stop_.load(std::memory_order_relaxed) && score > probe_alpha && score > root_sharp_score) {
+                    root_sharp_score = score;
+                    root_sharp_best = m;
+                }
+            } else {
+                score = -negamax(board, new_depth - R, ply + 1, -alpha - 1, -alpha, true);
+                if (R > 0 && score > alpha) {
+                    score = -negamax(board, new_depth, ply + 1, -alpha - 1, -alpha, !cutnode);
+                }
+                if (pv_node && score > alpha && score < beta) {
+                    score = -negamax(board, new_depth, ply + 1, -beta, -alpha, false);
+                }
             }
         }
 
@@ -414,21 +521,34 @@ Score Searcher::negamax(Board& board, int depth, int ply, Score alpha, Score bet
                 pv_len_[ply] = child_len + 1;
 
                 if (alpha >= beta) {
+                    int bonus = depth * depth;
                     if (!tactical) {
-                        if (ply < MAX_PLY) {
-                            if (killers_[ply][0] != m) {
-                                killers_[ply][1] = killers_[ply][0];
-                                killers_[ply][0] = m;
-                            }
+                        if (ply < MAX_PLY && killers_[ply][0] != m) {
+                            killers_[ply][1] = killers_[ply][0];
+                            killers_[ply][0] = m;
                         }
                         if (ply > 0 && move_stack_[ply - 1] != MOVE_NONE) {
                             Move prev = move_stack_[ply - 1];
                             countermoves_[~us][move_from(prev)][move_to(prev)] = m;
                         }
-                        update_history(us, m, depth * depth);
+                        update_history(us, m, bonus);
+                        update_cont_history(ply, moved_p, move_to(m), bonus);
                         for (int q = 0; q < quiet_cnt - 1; ++q) {
-                            update_history(us, quiets_tried[q], -(depth * depth));
+                            Move qm = quiets_tried[q];
+                            update_history(us, qm, -bonus);
+                            update_cont_history(ply, board.piece_on(move_from(qm)), move_to(qm), -bonus);
                         }
+                    } else {
+                        Piece cap_v = board.piece_on(move_to(m));
+                        PieceType cpt = is_ep(m) ? PAWN : piece_type(cap_v);
+                        update_cap_history(moved_p, move_to(m), cpt, bonus);
+                    }
+                    for (int c = 0; c < cap_cnt - 1; ++c) {
+                        Move cm = caps_tried[c];
+                        if (cm == m) continue;
+                        Piece cap_v = board.piece_on(move_to(cm));
+                        PieceType cpt = is_ep(cm) ? PAWN : piece_type(cap_v);
+                        update_cap_history(board.piece_on(move_from(cm)), move_to(cm), cpt, -bonus);
                     }
                     break;
                 }
@@ -437,71 +557,30 @@ Score Searcher::negamax(Board& board, int depth, int ply, Score alpha, Score bet
     }
 
     if (legal_moves == 0) {
+        if (excluded != MOVE_NONE) return alpha;
         return in_chk ? (-SCORE_MATE + ply) : SCORE_DRAW;
     }
 
-    Bound b = (best_score >= beta)     ? BOUND_LOWER
-            : (best_score > orig_alpha) ? BOUND_EXACT
-                                        : BOUND_UPPER;
-    tt_.store(board.key(), best_move, best_score, static_eval, depth, b, ply);
+    // Zero-overhead sharp tiebreak at root: if a sharp attacking/sacrificial move scored within sharp_tiebreak_cp of best_score
+    // (and best_score isn't already a mate or forced win we'd throw away), choose the sharper move!
+    if (root_node && params_.tal_mode && params_.sharp_tiebreak_cp > 0 &&
+        root_sharp_best != MOVE_NONE && root_sharp_best != best_move &&
+        std::abs(best_score) < 300 &&
+        root_sharp_score >= best_score - params_.sharp_tiebreak_cp) {
+        best_move = root_sharp_best;
+        best_score = root_sharp_score;
+        pv_table_[0][0] = best_move;
+        pv_len_[0] = 1;
+        ++stats_.sharp_tiebreaks;
+    }
+
+    if (excluded == MOVE_NONE) {
+        Bound b = (best_score >= beta)     ? BOUND_LOWER
+                : (best_score > orig_alpha) ? BOUND_EXACT
+                                            : BOUND_UPPER;
+        tt_.store(board.key(), best_move, best_score, static_eval, depth, b, ply);
+    }
     return best_score;
-}
-
-int Searcher::compute_fragility_bonus(Board& board, Move cand, int probe_depth, Score raw_score) {
-    Color us = board.side_to_move();
-    Color them = ~us;
-    bool is_sac = is_sacrifice_move(board, cand);
-    bool gives_chk = board.gives_check(cand);
-
-    board.make_move(cand);
-    move_stack_[0] = cand;
-    EvalSummary post_ev = evaluate_full(board, params_);
-    int enemy_danger = post_ev.king_danger[them];
-
-    MoveList replies;
-    board.generate_legal(replies, GEN_ALL);
-    if (replies.size() <= 1) {
-        board.unmake_move(cand);
-        // Opponent forced into single legal reply: high tactical forcing bonus!
-        return (is_sac || gives_chk || enemy_danger >= 60) ? (params_.fragility_bonus_max / 2) : 0;
-    }
-
-    // Find opponent's 1st and 2nd best defensive scores (from OUR perspective, lower = better for opponent)
-    Score opp_best_for_us = SCORE_INF;
-    Score opp_second_for_us = SCORE_INF;
-
-    // Probe up to 12 most plausible replies cleanly
-    int limit = std::min(replies.size(), 14);
-    for (int i = 0; i < limit; ++i) {
-        Move r = replies.moves[i];
-        board.make_move(r);
-        move_stack_[1] = r;
-        Score s = negamax(board, probe_depth, 2, raw_score - 350, raw_score + 450, false, 0);
-        board.unmake_move(r);
-
-        if (stop_.load(std::memory_order_relaxed)) {
-            board.unmake_move(cand);
-            return 0;
-        }
-        if (s < opp_best_for_us) {
-            opp_second_for_us = opp_best_for_us;
-            opp_best_for_us = s;
-        } else if (s < opp_second_for_us) {
-            opp_second_for_us = s;
-        }
-    }
-
-    board.unmake_move(cand);
-
-    int narrowness = std::max(0, opp_second_for_us - opp_best_for_us);
-    int bonus = 0;
-    if (narrowness >= 45 || (is_sac && enemy_danger >= 60)) {
-        bonus = narrowness / 5;
-        if (enemy_danger >= 80) bonus += 16;
-        if (is_sac) bonus += 18;
-        if (gives_chk) bonus += 8;
-    }
-    return std::clamp(bonus, 0, params_.fragility_bonus_max);
 }
 
 SearchResult Searcher::think(Board& board, const SearchLimits& limits, bool uci_output) {
@@ -511,7 +590,6 @@ SearchResult Searcher::think(Board& board, const SearchLimits& limits, bool uci_
     max_nodes_ = limits.max_nodes;
     tt_.new_search();
 
-    // Time allocation
     if (limits.infinite) {
         soft_limit_ms_ = 0;
         hard_limit_ms_ = 0;
@@ -551,7 +629,7 @@ SearchResult Searcher::think(Board& board, const SearchLimits& limits, bool uci_
 
         Score score = 0;
         while (true) {
-            score = negamax(board, depth, 0, alpha, beta, false, params_.tal_mode ? 2 : 0);
+            score = negamax(board, depth, 0, alpha, beta, false);
             if (stop_.load(std::memory_order_relaxed)) break;
 
             if (score <= alpha) {
@@ -570,77 +648,9 @@ SearchResult Searcher::think(Board& board, const SearchLimits& limits, bool uci_
         if (stop_.load(std::memory_order_relaxed) && depth > 1) break;
 
         prev_score = score;
-        Move iter_best = (pv_len_[0] > 0) ? pv_table_[0][0] : result.best_move;
-        Move iter_ponder = (pv_len_[0] > 1) ? pv_table_[0][1] : MOVE_NONE;
-        Score display_score = score;
-
-        // Dark Forest / Defense-Fragility Root Selection (only when safe to test top aggressive alternatives)
-        if (params_.tal_mode && params_.fragility_bonus_max > 0 &&
-            depth >= 5 && std::abs(score) < SCORE_MATE_IN &&
-            root_legal.size() > 1 && !stop_.load(std::memory_order_relaxed)) {
-
-            bool time_ok = true;
-            if (soft_limit_ms_ > 0) {
-                auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                   std::chrono::steady_clock::now() - start_time_)
-                                   .count();
-                if (elapsed * 2 >= soft_limit_ms_) time_ok = false;
-            }
-
-            if (time_ok) {
-                Color us = board.side_to_move();
-                Square enemy_ksq = board.king_sq(~us);
-
-                struct Cand { Move m; Score raw; int practical; };
-                std::vector<Cand> cands;
-                cands.push_back({iter_best, score, score});
-
-                int extra = 0;
-                for (Move m : root_legal) {
-                    if (m == iter_best) continue;
-                    bool interesting = board.gives_check(m) ||
-                                       is_attacking_move(board, m, us, enemy_ksq) ||
-                                       is_sacrifice_move(board, m);
-                    if (!interesting) continue;
-                    if (extra >= 4) break;
-                    ++extra;
-
-                    board.make_move(m);
-                    move_stack_[0] = m;
-                    Score rs = -negamax(board, depth - 1, 1, -score - 150, -score + 150, false, 1);
-                    board.unmake_move(m);
-                    if (stop_.load(std::memory_order_relaxed)) break;
-
-                    // Only consider moves within reasonable compensation bounds (~115 cp)
-                    if (rs >= score - 115 && rs > -SCORE_MATE_IN) {
-                        cands.push_back({m, rs, rs});
-                    }
-                }
-
-                if (!stop_.load(std::memory_order_relaxed) && cands.size() > 1) {
-                    int probe_d = std::clamp(depth - 4, 1, 3);
-                    for (auto& c : cands) {
-                        int fb = compute_fragility_bonus(board, c.m, probe_d, c.raw);
-                        if (stop_.load(std::memory_order_relaxed)) break;
-                        c.practical = c.raw + fb;
-                    }
-                    if (!stop_.load(std::memory_order_relaxed)) {
-                        auto best_it = std::max_element(cands.begin(), cands.end(),
-                            [](const Cand& a, const Cand& b) { return a.practical < b.practical; });
-                        if (best_it->m != iter_best && best_it->practical > cands[0].practical + 12) {
-                            iter_best = best_it->m;
-                            display_score = best_it->raw;
-                            iter_ponder = MOVE_NONE;
-                            ++stats_.fragility_overrides;
-                        }
-                    }
-                }
-            }
-        }
-
-        result.best_move = iter_best;
-        result.ponder_move = iter_ponder;
-        result.score = display_score;
+        result.best_move = (pv_len_[0] > 0) ? pv_table_[0][0] : result.best_move;
+        result.ponder_move = (pv_len_[0] > 1) ? pv_table_[0][1] : MOVE_NONE;
+        result.score = score;
         result.depth = depth;
         result.stats = stats_;
 
@@ -650,24 +660,24 @@ SearchResult Searcher::think(Board& board, const SearchLimits& limits, bool uci_
                                                .count());
             uint64_t nps = (stats_.nodes * 1000ULL) / uint64_t(ms);
             std::cout << "info depth " << depth << " seldepth " << stats_.seldepth;
-            if (std::abs(display_score) >= SCORE_MATE_IN) {
-                int mate_plies = SCORE_MATE - std::abs(display_score);
+            if (std::abs(score) >= SCORE_MATE_IN) {
+                int mate_plies = SCORE_MATE - std::abs(score);
                 int mate_moves = (mate_plies + 1) / 2;
-                std::cout << " score mate " << (display_score > 0 ? mate_moves : -mate_moves);
+                std::cout << " score mate " << (score > 0 ? mate_moves : -mate_moves);
             } else {
-                std::cout << " score cp " << display_score;
+                std::cout << " score cp " << score;
             }
             std::cout << " nodes " << stats_.nodes
                       << " nps " << nps
                       << " hashfull " << tt_.hashfull()
                       << " time " << ms
                       << " pv";
-            if (iter_best == pv_table_[0][0] && pv_len_[0] > 0) {
+            if (pv_len_[0] > 0) {
                 for (int k = 0; k < pv_len_[0]; ++k) {
                     std::cout << " " << move_to_uci(pv_table_[0][k]);
                 }
             } else {
-                std::cout << " " << move_to_uci(iter_best);
+                std::cout << " " << move_to_uci(result.best_move);
             }
             std::cout << std::endl;
         }

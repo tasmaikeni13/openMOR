@@ -68,20 +68,15 @@ void run_bench(TranspositionTable& tt, Searcher& searcher) {
 }
 
 void print_uci_options(const TalParams& p) {
-    std::cout << "id name OpenMOR 0.1\n"
+    std::cout << "id name OpenMOR 0.3\n"
               << "id author OpenMOR Contributors\n"
               << "option name Hash type spin default 64 min 1 max 2048\n"
               << "option name Threads type spin default 1 min 1 max 1\n"
               << "option name TalMode type check default " << (p.tal_mode ? "true" : "false") << "\n"
-              << "option name AttackWeight type spin default " << p.attack_weight_pct << " min 50 max 300\n"
-              << "option name StormWeight type spin default " << p.storm_weight_pct << " min 50 max 300\n"
-              << "option name MobilityWeight type spin default " << p.mobility_weight_pct << " min 50 max 250\n"
-              << "option name Contempt type spin default " << p.contempt_cp << " min 0 max 200\n"
-              << "option name QueenKeepBonus type spin default " << p.queen_keep_bonus << " min 0 max 150\n"
-              << "option name FragilityBonus type spin default " << p.fragility_bonus_max << " min 0 max 250\n"
-              << "option name SacLmrExempt type check default " << (p.sac_lmr_exempt ? "true" : "false") << "\n"
-              << "option name AttackExtend type check default " << (p.attack_extend ? "true" : "false") << "\n"
-              << "option name PassivePruneBias type check default " << (p.passive_prune_bias ? "true" : "false") << "\n"
+              << "option name DynamicAttackPct type spin default " << p.dynamic_attack_pct << " min 50 max 250\n"
+              << "option name GeometryWeightPct type spin default " << p.geometry_weight_pct << " min 50 max 250\n"
+              << "option name Contempt type spin default " << p.contempt_cp << " min 0 max 150\n"
+              << "option name SharpTiebreak type spin default " << p.sharp_tiebreak_cp << " min 0 max 80\n"
               << "uciok" << std::endl;
 }
 
@@ -148,15 +143,10 @@ int main(int argc, char** argv) {
             try {
                 if (name == "hash") tt.resize(std::stoull(val));
                 else if (name == "talmode") params.tal_mode = (val == "true" || val == "1");
-                else if (name == "attackweight") params.attack_weight_pct = std::stoi(val);
-                else if (name == "stormweight") params.storm_weight_pct = std::stoi(val);
-                else if (name == "mobilityweight") params.mobility_weight_pct = std::stoi(val);
+                else if (name == "dynamicattackpct") params.dynamic_attack_pct = std::stoi(val);
+                else if (name == "geometryweightpct") params.geometry_weight_pct = std::stoi(val);
                 else if (name == "contempt") params.contempt_cp = std::stoi(val);
-                else if (name == "queenkeepbonus") params.queen_keep_bonus = std::stoi(val);
-                else if (name == "fragilitybonus") params.fragility_bonus_max = std::stoi(val);
-                else if (name == "saclmrexempt") params.sac_lmr_exempt = (val == "true" || val == "1") ? 1 : 0;
-                else if (name == "attackextend") params.attack_extend = (val == "true" || val == "1") ? 1 : 0;
-                else if (name == "passiveprunebias") params.passive_prune_bias = (val == "true" || val == "1") ? 1 : 0;
+                else if (name == "sharptiebreak") params.sharp_tiebreak_cp = std::stoi(val);
             } catch (...) {}
             searcher.set_params(params);
         } else if (token == "position") {

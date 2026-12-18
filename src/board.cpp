@@ -657,7 +657,7 @@ void Board::make_null_move() {
         zobrist_ ^= ZOBRIST_EP[file_of(ep_sq_)];
     }
     ep_sq_ = SQ_NONE;
-    ++halfmove_;
+    halfmove_ = 0; // Do not detect repetitions across null moves
     ++game_ply_;
     if (side_ == BLACK) ++fullmove_;
     side_ = ~side_;
@@ -785,11 +785,11 @@ bool Board::see_ge(Move m, int threshold) const {
 }
 
 bool Board::is_repetition(int search_ply) const {
-    int limit = std::min(halfmove_, int(history_.size()) - 1);
-    int count = 0;
     int idx = int(history_.size()) - 1;
+    int limit = std::min(halfmove_, idx);
+    int count = 0;
     for (int d = 2; d <= limit; d += 2) {
-        if (history_[idx - d].zobrist == zobrist_) {
+        if (history_[idx - d + 1].zobrist == zobrist_) {
             ++count;
             if (d <= search_ply || count >= 2) return true;
         }
