@@ -77,10 +77,21 @@ python tests\verify_perft.py           # 8/8 perft suites (Startpos d5, Kiwipete
 python tests\test_uci_and_tactics.py   # Repetition & tactical benchmark checks
 ```
 
+### Study & Play GUI
+
+OpenMOR ships with a local Lichess-style analysis and play interface (`gui/openmor_gui.py`) that opens in a desktop app window:
+
+```powershell
+python gui\openmor_gui.py
+```
+
+Features include live MultiPV (`1–5` lines) engine analysis with a vertical eval bar and translucent PV arrows, Lazy SMP `Threads` / `Contempt` / `DarkForestMax` controls, drag-and-drop & promotion play vs OpenMOR, PGN/FEN loading (plus one-click Mikhail Tal tournament games), and right-click board annotations (`Right-Click` green, `Shift+Right` red, `Alt/Ctrl+Right` blue, `Shift+Alt+Right` yellow).
+
 ### Key UCI Options
 
 * `Hash` (`64` MB, `1..2048`) — Transposition table size.
 * `Threads` (`1`, `1..16`) — Lazy SMP worker threads (`setoption name Threads value 4` or `8` recommended on multicore CPUs).
+* `MultiPV` (`1`, `1..5`) — Number of root variations to emit during analysis.
 * `TalMode` (`true`) — Enables attacking NNUE slot, contempt, and Dark Forest root pressure.
 * `UseNNUE` (`true`) — Uses `data/nets/openmor_tal.nnue` (or falls back to handcrafted Board Geometry eval if `false`).
 * `Contempt` (`34`), `SharpTiebreak` (`22`), `DarkForestMax` (`34`), `QueenAttackKeep` (`32`) — Tunable attacking parameters.
@@ -90,6 +101,7 @@ python tests\test_uci_and_tactics.py   # Repetition & tactical benchmark checks
 ## Repository Layout
 
 * `src/` — Engine core (`types`, `bitboard`, `attacks`, `board`, `tt`, `eval`, `nnue`, `search`, `main`).
+* `gui/` — Local Study & Play desktop web app (`openmor_gui.py`, `index.html`, and `cburnett` SVG pieces).
 * `data/nets/openmor_tal.nnue` — Fine-tuned Tal NNUE weights (`768×2 → 1024 → 1`).
 * `data/openings/noob_3moves.epd` — 3-move unbalanced test openings used for engine matches.
 * `scripts/` — `fastchess` match runner (`run_match.py`), sacrifice/style telemetry (`style_metrics.py`), and NNUE fine-tuning / dataset streaming (`train_tal_nnue.py`).

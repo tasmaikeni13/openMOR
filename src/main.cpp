@@ -169,6 +169,7 @@ void print_uci_options(const TalParams& p) {
               << "id author OpenMOR Contributors\n"
               << "option name Hash type spin default 64 min 1 max 2048\n"
               << "option name Threads type spin default 1 min 1 max 16\n"
+              << "option name MultiPV type spin default 1 min 1 max 5\n"
               << "option name TalMode type check default " << (p.tal_mode ? "true" : "false") << "\n"
               << "option name UseNNUE type check default " << (p.use_nnue ? "true" : "false") << "\n"
               << "option name NnueMG type string default <auto>\n"
@@ -278,6 +279,7 @@ int main(int argc, char** argv) {
             try {
                 if (name == "hash") tt.resize(std::stoull(lval));
                 else if (name == "threads") resize_workers(std::stoi(lval));
+                else if (name == "multipv") params.multipv = std::clamp(std::stoi(lval), 1, 5);
                 else if (name == "talmode") params.tal_mode = (lval == "true" || lval == "1");
                 else if (name == "usennue") params.use_nnue = (lval == "true" || lval == "1");
                 else if (name == "nnuemg" && val != "<auto>") nnue_bank.load_slot(0, val);

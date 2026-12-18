@@ -340,7 +340,7 @@ Score Searcher::negamax(Board& board, int depth, int ply, Score alpha, Score bet
     Bound tt_bound = tt_hit ? tte.bound() : BOUND_NONE;
     int tt_depth = tt_hit ? int(tte.depth) : 0;
 
-    if (tt_hit && excluded == MOVE_NONE && !pv_node && tt_depth >= depth) {
+    if (tt_hit && excluded == MOVE_NONE && !pv_node && (!root_node || root_excluded_.empty()) && tt_depth >= depth) {
         if (tt_bound == BOUND_EXACT ||
             (tt_bound == BOUND_LOWER && tt_score_val >= beta) ||
             (tt_bound == BOUND_UPPER && tt_score_val <= alpha)) {
@@ -500,6 +500,10 @@ Score Searcher::negamax(Board& board, int depth, int ply, Score alpha, Score bet
 
         Move m = list.moves[i];
         if (m == excluded) continue;
+        if (root_node && !root_excluded_.empty() &&
+            std::find(root_excluded_.begin(), root_excluded_.end(), m) != root_excluded_.end()) {
+            continue;
+        }
         if (!board.is_legal(m)) continue;
         ++legal_moves;
 
@@ -672,7 +676,7 @@ Score Searcher::negamax(Board& board, int depth, int ply, Score alpha, Score bet
         ++stats_.sharp_tiebreaks;
     }
 
-    if (excluded == MOVE_NONE) {
+    if (excluded == MOVE_NONE && (!root_node || root_excluded_.empty())) {
         Bound b = (best_score >= beta)     ? BOUND_LOWER
                 : (best_score > orig_alpha) ? BOUND_EXACT
                                             : BOUND_UPPER;
@@ -730,82 +734,107 @@ SearchResult Searcher::think(Board& board, const SearchLimits& limits, bool uci_
     // diverge naturally across the shared lockless transposition table.
     Score prev_score = 0;
     int start_depth = (thread_id_ > 0 && limits.max_depth >= 2) ? (1 + (thread_id_ & 1)) : 1;
+    int pv_count = (thread_id_ == 0)
+                 ? std::clamp(params_.multipv, 1, std::max(1, root_legal.size()))
+                 : 1;
     for (int depth = start_depth; depth <= limits.max_depth; ++depth) {
         if (thread_id_ > 0 && depth >= 3 && ((depth + thread_id_) % 3 == 0) && depth + 1 <= limits.max_depth) {
             continue;
         }
-        Score alpha = -SCORE_INF;
-        Score beta  = SCORE_INF;
-        Score delta = 35;
+        root_excluded_.clear();
+        bool aborted = false;
 
-        if (depth >= 4 && std::abs(prev_score) < SCORE_MATE_IN) {
-            alpha = std::max(-SCORE_INF, prev_score - delta);
-            beta  = std::min(SCORE_INF,  prev_score + delta);
-        }
+        for (int pv_idx = 0; pv_idx < pv_count; ++pv_idx) {
+            Score alpha = -SCORE_INF;
+            Score beta  = SCORE_INF;
+            Score delta = 35;
 
-        Score score = 0;
-        while (true) {
-            score = negamax(board, depth, 0, alpha, beta, false);
-            if (stop_.load(std::memory_order_relaxed) ||
-                (shared_stop_ && shared_stop_->load(std::memory_order_relaxed))) {
-                stop_.store(true, std::memory_order_relaxed);
-                break;
+            if (pv_idx == 0 && depth >= 4 && std::abs(prev_score) < SCORE_MATE_IN) {
+                alpha = std::max(-SCORE_INF, prev_score - delta);
+                beta  = std::min(SCORE_INF,  prev_score + delta);
             }
 
-            if (score <= alpha && alpha > -SCORE_INF) {
-                alpha = std::max(-SCORE_INF, alpha - delta);
-                delta = std::min<Score>(delta * 2, SCORE_INF);
-                if (delta >= 500) alpha = -SCORE_INF;
-            } else if (score >= beta && beta < SCORE_INF) {
-                beta = std::min(SCORE_INF, beta + delta);
-                delta = std::min<Score>(delta * 2, SCORE_INF);
-                if (delta >= 500) beta = SCORE_INF;
-            } else {
-                break;
-            }
-        }
-
-        if (stop_.load(std::memory_order_relaxed) && depth > 1) break;
-
-        prev_score = score;
-        result.best_move = (pv_len_[0] > 0) ? pv_table_[0][0] : result.best_move;
-        result.ponder_move = (pv_len_[0] > 1) ? pv_table_[0][1] : MOVE_NONE;
-        result.score = score;
-        result.depth = depth;
-        if (shared_nodes_ && stats_.nodes > reported_nodes_) {
-            shared_nodes_->fetch_add(stats_.nodes - reported_nodes_, std::memory_order_relaxed);
-            reported_nodes_ = stats_.nodes;
-        }
-        result.stats = stats_;
-
-        if (uci_output) {
-            auto ms = std::max<int64_t>(1, std::chrono::duration_cast<std::chrono::milliseconds>(
-                                               std::chrono::steady_clock::now() - start_time_)
-                                               .count());
-            uint64_t disp_nodes = shared_nodes_ ? shared_nodes_->load(std::memory_order_relaxed) : stats_.nodes;
-            uint64_t nps = (disp_nodes * 1000ULL) / uint64_t(ms);
-            std::cout << "info depth " << depth << " seldepth " << stats_.seldepth;
-            if (std::abs(score) >= SCORE_MATE_IN) {
-                int mate_plies = SCORE_MATE - std::abs(score);
-                int mate_moves = (mate_plies + 1) / 2;
-                std::cout << " score mate " << (score > 0 ? mate_moves : -mate_moves);
-            } else {
-                std::cout << " score cp " << score;
-            }
-            std::cout << " nodes " << disp_nodes
-                      << " nps " << nps
-                      << " hashfull " << tt_.hashfull()
-                      << " time " << ms
-                      << " pv";
-            if (pv_len_[0] > 0) {
-                for (int k = 0; k < pv_len_[0]; ++k) {
-                    std::cout << " " << move_to_uci(pv_table_[0][k]);
+            Score score = 0;
+            while (true) {
+                score = negamax(board, depth, 0, alpha, beta, false);
+                if (stop_.load(std::memory_order_relaxed) ||
+                    (shared_stop_ && shared_stop_->load(std::memory_order_relaxed))) {
+                    stop_.store(true, std::memory_order_relaxed);
+                    break;
                 }
-            } else {
-                std::cout << " " << move_to_uci(result.best_move);
+
+                if (score <= alpha && alpha > -SCORE_INF) {
+                    alpha = std::max(-SCORE_INF, alpha - delta);
+                    delta = std::min<Score>(delta * 2, SCORE_INF);
+                    if (delta >= 500) alpha = -SCORE_INF;
+                } else if (score >= beta && beta < SCORE_INF) {
+                    beta = std::min(SCORE_INF, beta + delta);
+                    delta = std::min<Score>(delta * 2, SCORE_INF);
+                    if (delta >= 500) beta = SCORE_INF;
+                } else {
+                    break;
+                }
             }
-            std::cout << std::endl;
+
+            if (stop_.load(std::memory_order_relaxed) && (depth > 1 || pv_idx > 0)) {
+                aborted = true;
+                break;
+            }
+
+            if (pv_idx == 0) {
+                prev_score = score;
+                result.best_move = (pv_len_[0] > 0) ? pv_table_[0][0] : result.best_move;
+                result.ponder_move = (pv_len_[0] > 1) ? pv_table_[0][1] : MOVE_NONE;
+                result.score = score;
+                result.depth = depth;
+            }
+            if (shared_nodes_ && stats_.nodes > reported_nodes_) {
+                shared_nodes_->fetch_add(stats_.nodes - reported_nodes_, std::memory_order_relaxed);
+                reported_nodes_ = stats_.nodes;
+            }
+            if (pv_idx == 0) result.stats = stats_;
+
+            if (uci_output) {
+                auto ms = std::max<int64_t>(1, std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                   std::chrono::steady_clock::now() - start_time_)
+                                                   .count());
+                uint64_t disp_nodes = shared_nodes_ ? shared_nodes_->load(std::memory_order_relaxed) : stats_.nodes;
+                uint64_t nps = (disp_nodes * 1000ULL) / uint64_t(ms);
+                std::cout << "info depth " << depth
+                          << " seldepth " << stats_.seldepth;
+                if (pv_count > 1) std::cout << " multipv " << (pv_idx + 1);
+                if (std::abs(score) >= SCORE_MATE_IN) {
+                    int mate_plies = SCORE_MATE - std::abs(score);
+                    int mate_moves = (mate_plies + 1) / 2;
+                    std::cout << " score mate " << (score > 0 ? mate_moves : -mate_moves);
+                } else {
+                    std::cout << " score cp " << score;
+                }
+                std::cout << " nodes " << disp_nodes
+                          << " nps " << nps
+                          << " hashfull " << tt_.hashfull()
+                          << " time " << ms
+                          << " pv";
+                if (pv_len_[0] > 0) {
+                    for (int k = 0; k < pv_len_[0]; ++k) {
+                        std::cout << " " << move_to_uci(pv_table_[0][k]);
+                    }
+                } else if (pv_idx == 0) {
+                    std::cout << " " << move_to_uci(result.best_move);
+                }
+                std::cout << std::endl;
+            }
+
+            if (pv_len_[0] > 0) {
+                root_excluded_.push_back(pv_table_[0][0]);
+            }
+            if (stop_.load(std::memory_order_relaxed)) {
+                aborted = true;
+                break;
+            }
         }
+        root_excluded_.clear();
+        if (aborted) break;
 
         if (root_legal.size() == 1 && depth >= 4 && !limits.infinite) break;
 
@@ -817,8 +846,8 @@ SearchResult Searcher::think(Board& board, const SearchLimits& limits, bool uci_
         }
     }
 
-    // Dark Forest v3: run ONCE on Thread 0 final completed depth when sharp candidates sit close to best_move
-    if (thread_id_ == 0 && params_.tal_mode && params_.dark_forest_max_cp > 0 &&
+    // Dark Forest v3: run ONCE on Thread 0 final completed depth when sharp candidates sit close to best_move (single-PV play)
+    if (thread_id_ == 0 && pv_count == 1 && params_.tal_mode && params_.dark_forest_max_cp > 0 &&
         result.depth >= 6 && std::abs(result.score) < 260 &&
         root_legal.size() > 1 && !stop_.load(std::memory_order_relaxed)) {
 

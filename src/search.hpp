@@ -82,6 +82,8 @@ private:
     Piece piece_stack_[MAX_PLY]{};
     EvalSummary eval_stack_[MAX_PLY]{};
     Move excluded_stack_[MAX_PLY]{};
+    // Root moves already emitted at the current depth during MultiPV > 1 analysis
+    std::vector<Move> root_excluded_{};
 
     bool use_nnue() const { return params_.use_nnue && nnue_bank_ && nnue_bank_->ready(); }
     void do_move(Board& board, int ply, Move m);
