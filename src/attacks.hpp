@@ -9,6 +9,7 @@
 
 namespace openmor {
 
+// Per-square lookup descriptor for sliding piece attack tables (PEXT or magic index).
 struct MagicEntry {
     Bitboard mask;
     Bitboard magic;
@@ -38,6 +39,8 @@ extern Key ZOBRIST_SIDE;
 
 void init_tables();
 
+// Fast sliding attack lookups: uses single-cycle BMI2 _pext_u64 when compiled with -mbmi2,
+// falling back to portable magic bitboard multiplication otherwise.
 inline Bitboard bishop_attacks(Square s, Bitboard occ) {
     const auto& m = BISHOP_MAGICS[s];
 #if defined(__BMI2__)

@@ -1,6 +1,10 @@
-# Toolchain & downloaded binaries (kept local)
+# Toolchain, training datasets & downloaded binaries (kept local)
 tools/
 data/matches/
+data/train/
+data/nets/base/
+*.bullet.bin
+config.json
 build/
 *.exe
 *.o

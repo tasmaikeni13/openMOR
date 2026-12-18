@@ -24,6 +24,7 @@ Key ZOBRIST_SIDE = 0;
 
 namespace {
 
+// Deterministic 64-bit SplitMix64 PRNG for repeatable Zobrist keys and magic search.
 uint64_t splitmix64(uint64_t& state) {
     uint64_t z = (state += 0x9e3779b97f4a7c15ULL);
     z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
@@ -49,6 +50,7 @@ Bitboard sliding_ray_attacks(Square s, Bitboard occ, const int df[4], const int 
     return att;
 }
 
+// Inner occupancy mask excluding board edges (outer bits cannot block sliding rays further).
 Bitboard bishop_mask(Square s) {
     Bitboard m = 0;
     int f0 = file_of(s), r0 = rank_of(s);
@@ -84,6 +86,7 @@ Bitboard index_to_occ(uint32_t idx, int bits, Bitboard mask) {
     return occ;
 }
 
+// Populate PEXT or magic-bitboard lookup tables for all 64 squares of bishops or rooks.
 void init_slider_table(bool is_rook, uint32_t& offset, [[maybe_unused]] uint64_t& rng) {
     constexpr int b_df[4] = {1, 1, -1, -1};
     constexpr int b_dr[4] = {1, -1, 1, -1};

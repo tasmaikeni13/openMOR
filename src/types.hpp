@@ -15,6 +15,7 @@ using Eval     = int32_t; // Packed (mg, eg) pair
 constexpr int MAX_PLY   = 128;
 constexpr int MAX_MOVES = 256;
 
+// Search score bounds (mate distance encoded as SCORE_MATE - ply)
 constexpr Score SCORE_INF       = 32000;
 constexpr Score SCORE_MATE      = 31000;
 constexpr Score SCORE_MATE_IN   = SCORE_MATE - MAX_PLY;
@@ -166,7 +167,8 @@ inline std::string move_to_uci(Move m) {
     return s;
 }
 
-// Tapered Eval helpers: pack (mg, eg) into 32-bit int
+// Tapered Eval helpers: pack signed (mg, eg) 16-bit scores into one 32-bit int.
+// Adding 0x8000 before shifting >> 16 compensates for negative mg values borrowing a bit.
 constexpr Eval S(int mg, int eg) {
     return static_cast<Eval>((static_cast<uint32_t>(eg) << 16) + mg);
 }

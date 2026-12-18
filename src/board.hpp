@@ -18,6 +18,8 @@ struct MoveList {
     int size() const { return count; }
 };
 
+// Irreversible state snapshot pushed onto Board::history_ on every make_move/null_move
+// so unmake_move restores keys, pins, checkers, and castling rights in O(1).
 struct StateInfo {
     Piece captured = NO_PIECE;
     Square ep_sq = SQ_NONE;
@@ -91,7 +93,9 @@ public:
     void unmake_null_move();
 
     bool gives_check(Move m) const;
+    // Static Exchange Evaluation: returns true if capture/check sequence gains >= threshold cp.
     bool see_ge(Move m, int threshold) const;
+    // Returns true on 2-fold repetition strictly inside search (d <= search_ply) or 3-fold globally.
     bool is_repetition(int draw_ply_limit = 0) const;
     bool is_material_draw() const;
     bool has_non_pawn_material(Color c) const;

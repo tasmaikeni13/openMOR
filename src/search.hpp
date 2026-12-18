@@ -44,6 +44,9 @@ public:
     void set_nnue_bank(const NnueBank* bank) { nnue_bank_ = bank; }
     void set_params(const TalParams& p) { params_ = p; }
     const TalParams& params() const { return params_; }
+    void set_thread_id(int tid) { thread_id_ = tid; }
+    void set_shared_stop(std::atomic<bool>* s) { shared_stop_ = s; }
+    void set_shared_nodes(std::atomic<uint64_t>* n) { shared_nodes_ = n; }
     void request_stop() { stop_.store(true, std::memory_order_relaxed); }
     void clear_heuristics();
 
@@ -57,6 +60,10 @@ private:
     int search_slot_ = 0;
 
     std::atomic<bool> stop_{false};
+    int thread_id_ = 0;
+    std::atomic<bool>* shared_stop_ = nullptr;
+    std::atomic<uint64_t>* shared_nodes_ = nullptr;
+    uint64_t reported_nodes_ = 0;
     std::chrono::steady_clock::time_point start_time_;
     int64_t soft_limit_ms_ = 0;
     int64_t hard_limit_ms_ = 0;

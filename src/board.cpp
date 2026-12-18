@@ -5,6 +5,8 @@ namespace openmor {
 
 namespace {
 
+// Bitmask indexed by square [0..63] to strip castling rights in O(1) via AND
+// whenever a king or rook moves from or is captured on a corner/home square.
 constexpr uint8_t CASTLING_MASK[64] = {
     13, 15, 15, 15, 12, 15, 15, 14,
     15, 15, 15, 15, 15, 15, 15, 15,
@@ -418,6 +420,8 @@ void Board::generate_pseudo_legal(MoveList& list, GenType type) const {
     }
 }
 
+// Generate only quiet moves that deliver direct or discovered check without
+// generating and filtering the full quiet move list (used in qsearch qply==0).
 void Board::generate_quiet_checks(MoveList& list) const {
     Color us = side_;
     Color them = ~us;
@@ -804,6 +808,8 @@ bool Board::gives_check(Move m) const {
     return false;
 }
 
+// Fast Static Exchange Evaluation (swap algorithm with X-ray slider reveal)
+// returning true iff the exchange on destination square nets >= threshold cp.
 bool Board::see_ge(Move m, int threshold) const {
     if (is_castle(m)) return 0 >= threshold;
 
@@ -872,6 +878,9 @@ bool Board::see_ge(Move m, int threshold) const {
     return res != 0;
 }
 
+// Check repetition since the last irreversible move (halfmove_clock):
+// returns true immediately on a 2-fold repetition strictly inside search (d <= search_ply),
+// or requires 2 prior occurrences (3-fold draw) when spanning back into game history.
 bool Board::is_repetition(int search_ply) const {
     int idx = int(history_.size()) - 1;
     int limit = std::min(halfmove_, idx);

@@ -43,6 +43,7 @@ inline Square lsb(Bitboard b) {
     return Square(std::countr_zero(b));
 }
 
+// Clear least-significant set bit and return its square index (0..63).
 inline Square pop_lsb(Bitboard& b) {
     Square s = lsb(b);
     b &= b - 1;
@@ -53,6 +54,7 @@ inline bool more_than_one(Bitboard b) {
     return (b & (b - 1)) != 0;
 }
 
+// Directional bitboard shift with file edge masks to prevent wrap-around across a/h files.
 template<int Delta>
 constexpr Bitboard shift(Bitboard b) {
     if constexpr (Delta == 8) return b << 8;

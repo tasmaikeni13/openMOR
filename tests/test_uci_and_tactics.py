@@ -31,38 +31,41 @@ POSITIONS = [
 ]
 
 
-def query_uci(fen: str, movetime_ms: int) -> tuple[str, list[str]]:
-    cmds = f"uci\nisready\nposition fen {fen}\ngo movetime {movetime_ms}\nquit\n"
-    p = subprocess.run([str(OPENMOR)], input=cmds, text=True, capture_output=True, check=True)
+def run_uci_session(setup_cmds: str, go_cmd: str) -> tuple[str, list[str]]:
+    proc = subprocess.Popen(
+        [str(OPENMOR)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    )
+    assert proc.stdin is not None and proc.stdout is not None
+    proc.stdin.write(f"uci\nisready\n{setup_cmds}\n{go_cmd}\n")
+    proc.stdin.flush()
     best = ""
     infos = []
-    for line in p.stdout.splitlines():
+    for line in proc.stdout:
+        line = line.strip()
         if line.startswith("info "):
             infos.append(line)
         elif line.startswith("bestmove "):
             best = line.split()[1].strip()
+            break
+    proc.stdin.write("quit\n")
+    proc.stdin.flush()
+    proc.wait(timeout=5)
     return best, infos
 
 
+def query_uci(fen: str, movetime_ms: int) -> tuple[str, list[str]]:
+    return run_uci_session(f"position fen {fen}", f"go movetime {movetime_ms}")
+
+
 def test_repetition_detection() -> bool:
-    # After 1.Nf3 Nf6 2.Ng1 Ng8 3.Nf3 Nf6 4.Ng1, Ng8 causes 3-fold; engine in TalMode shouldn't think score is +huge or walk into draw blindly
-    # More specifically, test a clear winning position where one move forces 3-fold repetition vs winning move
-    fen = "6k1/5ppp/8/8/8/8/5PPP/4Q1K1 w - - 0 1"
-    # Qe8# vs repetition if moved back and forth
-    cmds = (
-        "uci\nisready\n"
-        "position startpos moves g1f3 g8f6 f3g1 f6g8 g1f3 g8f6\n"
-        "go depth 4\nquit\n"
-    )
-    p = subprocess.run([str(OPENMOR)], input=cmds, text=True, capture_output=True, check=True)
-    # Also test exact 3-fold draw score when repeating from a drawn rook endgame
-    cmds2 = (
-        "uci\nisready\n"
-        "position fen 4k3/8/8/8/8/8/4R3/4K3 w - - 0 1 moves e2e3 e8d8 e3e2 d8e8\n"
-        "go depth 4\nquit\n"
-    )
-    p2 = subprocess.run([str(OPENMOR)], input=cmds2, text=True, capture_output=True, check=True)
-    return "bestmove" in p.stdout and "bestmove" in p2.stdout
+    b1, _ = run_uci_session("position startpos moves g1f3 g8f6 f3g1 f6g8 g1f3 g8f6", "go depth 4")
+    b2, _ = run_uci_session("position fen 4k3/8/8/8/8/8/4R3/4K3 w - - 0 1 moves e2e3 e8d8 e3e2 d8e8", "go depth 4")
+    return bool(b1 and b2)
 
 
 def main() -> int:

@@ -1,3 +1,5 @@
+"""Verify OpenMOR move generation perft node counts against Stockfish 19 across edge-case suites."""
+
 import subprocess
 import sys
 from pathlib import Path

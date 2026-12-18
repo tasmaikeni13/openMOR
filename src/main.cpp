@@ -165,10 +165,10 @@ void run_bench(TranspositionTable& tt, Searcher& searcher) {
 }
 
 void print_uci_options(const TalParams& p) {
-    std::cout << "id name OpenMOR 0.6\n"
+    std::cout << "id name OpenMOR\n"
               << "id author OpenMOR Contributors\n"
               << "option name Hash type spin default 64 min 1 max 2048\n"
-              << "option name Threads type spin default 1 min 1 max 1\n"
+              << "option name Threads type spin default 1 min 1 max 16\n"
               << "option name TalMode type check default " << (p.tal_mode ? "true" : "false") << "\n"
               << "option name UseNNUE type check default " << (p.use_nnue ? "true" : "false") << "\n"
               << "option name NnueMG type string default <auto>\n"
@@ -194,10 +194,30 @@ int main(int argc, char** argv) {
     auto nnue_bank_ptr = std::make_unique<NnueBank>();
     NnueBank& nnue_bank = *nnue_bank_ptr;
     load_default_nnues(nnue_bank, argc > 0 ? argv[0] : nullptr);
-    auto searcher_ptr = std::make_unique<Searcher>(tt, &nnue_bank);
-    Searcher& searcher = *searcher_ptr;
     TalParams params;
-    searcher.set_params(params);
+    int num_threads = 1;
+    std::atomic<bool> shared_stop{false};
+    std::atomic<uint64_t> shared_nodes{0};
+    std::vector<std::unique_ptr<Searcher>> workers;
+    // Dynamically resize heap-allocated per-thread Searcher instances (keeps ~700KB search tables
+    // off Windows 1MB thread stacks) while sharing the lockless TT and read-only NNUE weights.
+    auto resize_workers = [&](int n) {
+        num_threads = std::clamp(n, 1, 16);
+        while (int(workers.size()) < num_threads) {
+            auto w = std::make_unique<Searcher>(tt, &nnue_bank);
+            int tid = int(workers.size());
+            w->set_thread_id(tid);
+            w->set_shared_stop(&shared_stop);
+            w->set_shared_nodes(&shared_nodes);
+            w->set_params(params);
+            workers.push_back(std::move(w));
+        }
+        if (int(workers.size()) > num_threads) {
+            workers.resize(num_threads);
+        }
+    };
+    resize_workers(1);
+    Searcher& searcher = *workers[0];
 
     if (argc >= 3 && std::string(argv[1]) == "--perft") {
         int depth = std::stoi(argv[2]);
@@ -219,7 +239,8 @@ int main(int argc, char** argv) {
 
     std::thread search_thread;
     auto join_search = [&]() {
-        searcher.request_stop();
+        shared_stop.store(true, std::memory_order_relaxed);
+        for (auto& w : workers) w->request_stop();
         if (search_thread.joinable()) search_thread.join();
     };
 
@@ -236,7 +257,7 @@ int main(int argc, char** argv) {
         } else if (token == "ucinewgame") {
             join_search();
             tt.clear();
-            searcher.clear_heuristics();
+            for (auto& w : workers) w->clear_heuristics();
         } else if (token == "setoption") {
             join_search();
             std::string word, name, val;
@@ -256,6 +277,7 @@ int main(int argc, char** argv) {
             std::string lval = to_lower(val);
             try {
                 if (name == "hash") tt.resize(std::stoull(lval));
+                else if (name == "threads") resize_workers(std::stoi(lval));
                 else if (name == "talmode") params.tal_mode = (lval == "true" || lval == "1");
                 else if (name == "usennue") params.use_nnue = (lval == "true" || lval == "1");
                 else if (name == "nnuemg" && val != "<auto>") nnue_bank.load_slot(0, val);
@@ -268,7 +290,7 @@ int main(int argc, char** argv) {
                 else if (name == "sharptiebreak") params.sharp_tiebreak_cp = std::stoi(lval);
                 else if (name == "darkforestmax") params.dark_forest_max_cp = std::stoi(lval);
             } catch (...) {}
-            searcher.set_params(params);
+            for (auto& w : workers) w->set_params(params);
         } else if (token == "position") {
             join_search();
             std::string sub;
@@ -320,9 +342,32 @@ int main(int argc, char** argv) {
                 run_perft_divide(board, perft_d);
             } else {
                 Board search_board = board;
-                searcher.set_params(params);
-                search_thread = std::thread([&searcher, search_board, limits]() mutable {
-                    SearchResult res = searcher.think(search_board, limits, true);
+                for (auto& w : workers) w->set_params(params);
+                shared_stop.store(false, std::memory_order_relaxed);
+                shared_nodes.store(0, std::memory_order_relaxed);
+                // Launch helper workers first, run Thread 0 with UCI output & time control,
+                // then broadcast stop and join all helpers before printing bestmove.
+                search_thread = std::thread([&workers, &shared_stop, num_threads, search_board, limits]() mutable {
+                    std::vector<std::thread> helper_threads;
+                    if (num_threads > 1 && limits.max_depth >= 2) {
+                        SearchLimits hlim = limits;
+                        hlim.infinite = true;
+                        hlim.wtime = hlim.btime = -1;
+                        hlim.movetime = -1;
+                        for (int t = 1; t < num_threads; ++t) {
+                            Searcher* hw = workers[t].get();
+                            Board hb = search_board;
+                            helper_threads.emplace_back([hw, hb, hlim]() mutable {
+                                hw->think(hb, hlim, false);
+                            });
+                        }
+                    }
+                    SearchResult res = workers[0]->think(search_board, limits, true);
+                    shared_stop.store(true, std::memory_order_relaxed);
+                    for (auto& w : workers) w->request_stop();
+                    for (auto& ht : helper_threads) {
+                        if (ht.joinable()) ht.join();
+                    }
                     std::cout << "bestmove " << move_to_uci(res.best_move);
                     if (res.ponder_move != MOVE_NONE) {
                         std::cout << " ponder " << move_to_uci(res.ponder_move);

@@ -109,17 +109,30 @@ void Searcher::clear_heuristics() {
 
 bool Searcher::check_stop() {
     if (stop_.load(std::memory_order_relaxed)) return true;
-    if (max_nodes_ > 0 && stats_.nodes >= max_nodes_) {
+    if (shared_stop_ && shared_stop_->load(std::memory_order_relaxed)) {
         stop_.store(true, std::memory_order_relaxed);
         return true;
     }
-    if ((stats_.nodes & 2047ULL) == 0 && hard_limit_ms_ > 0) {
-        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-                           std::chrono::steady_clock::now() - start_time_)
-                           .count();
-        if (elapsed >= hard_limit_ms_) {
+    if ((stats_.nodes & 2047ULL) == 0) {
+        if (shared_nodes_ && stats_.nodes > reported_nodes_) {
+            shared_nodes_->fetch_add(stats_.nodes - reported_nodes_, std::memory_order_relaxed);
+            reported_nodes_ = stats_.nodes;
+        }
+        uint64_t total_n = shared_nodes_ ? shared_nodes_->load(std::memory_order_relaxed) : stats_.nodes;
+        if (max_nodes_ > 0 && total_n >= max_nodes_) {
             stop_.store(true, std::memory_order_relaxed);
+            if (shared_stop_) shared_stop_->store(true, std::memory_order_relaxed);
             return true;
+        }
+        if (thread_id_ == 0 && hard_limit_ms_ > 0) {
+            auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::steady_clock::now() - start_time_)
+                               .count();
+            if (elapsed >= hard_limit_ms_) {
+                stop_.store(true, std::memory_order_relaxed);
+                if (shared_stop_) shared_stop_->store(true, std::memory_order_relaxed);
+                return true;
+            }
         }
     }
     return false;
@@ -320,12 +333,12 @@ Score Searcher::negamax(Board& board, int depth, int ply, Score alpha, Score bet
     }
 
     // TT Probe (skip TT cutoff during singular verification when excluded != MOVE_NONE)
-    bool tt_hit = false;
-    TTEntry* tte = tt_.probe(board.key(), tt_hit);
-    Move tt_move = (tt_hit && excluded == MOVE_NONE) ? tte->move : MOVE_NONE;
-    Score tt_score_val = tt_hit ? score_from_tt(tte->score, ply) : SCORE_NONE;
-    Bound tt_bound = tt_hit ? tte->bound() : BOUND_NONE;
-    int tt_depth = tt_hit ? int(tte->depth) : 0;
+    TTData tte{};
+    bool tt_hit = tt_.probe(board.key(), tte);
+    Move tt_move = (tt_hit && excluded == MOVE_NONE) ? tte.move : MOVE_NONE;
+    Score tt_score_val = tt_hit ? score_from_tt(tte.score, ply) : SCORE_NONE;
+    Bound tt_bound = tt_hit ? tte.bound() : BOUND_NONE;
+    int tt_depth = tt_hit ? int(tte.depth) : 0;
 
     if (tt_hit && excluded == MOVE_NONE && !pv_node && tt_depth >= depth) {
         if (tt_bound == BOUND_EXACT ||
@@ -353,12 +366,12 @@ Score Searcher::negamax(Board& board, int depth, int ply, Score alpha, Score bet
         eval_stack_[ply].score = -SCORE_INF;
         static_eval = -SCORE_INF;
     } else if (use_nnue()) {
-        static_eval = (tt_hit && tte->static_eval != 0) ? Score(tte->static_eval) : eval_score(board);
+        static_eval = (tt_hit && tte.static_eval != 0) ? Score(tte.static_eval) : eval_score(board);
         eval_stack_[ply].score = static_eval;
     } else {
         EvalSummary ev = evaluate_full(board, params_);
         eval_stack_[ply] = ev;
-        static_eval = (tt_hit && tte->static_eval != 0) ? Score(tte->static_eval) : ev.score;
+        static_eval = (tt_hit && tte.static_eval != 0) ? Score(tte.static_eval) : ev.score;
         our_danger = ev.king_danger[board.side_to_move()];
         kd_ready = true;
     }
@@ -672,8 +685,9 @@ SearchResult Searcher::think(Board& board, const SearchLimits& limits, bool uci_
     stop_.store(false, std::memory_order_relaxed);
     start_time_ = std::chrono::steady_clock::now();
     stats_ = SearchStats{};
+    reported_nodes_ = 0;
     max_nodes_ = limits.max_nodes;
-    tt_.new_search();
+    if (thread_id_ == 0) tt_.new_search();
 
     if (limits.infinite) {
         soft_limit_ms_ = 0;
@@ -700,14 +714,26 @@ SearchResult Searcher::think(Board& board, const SearchLimits& limits, bool uci_
     SearchResult result;
     if (root_legal.size() == 0) return result;
     result.best_move = root_legal.moves[0];
+    if (shared_stop_ && shared_stop_->load(std::memory_order_relaxed)) {
+        stop_.store(true, std::memory_order_relaxed);
+        return result;
+    }
 
+    // Lock NNUE slot once at root so interior nodes and qsearch never ping-pong
+    // between phase nets and force expensive accumulator refreshes.
     if (use_nnue()) {
         search_slot_ = nnue_bank_->select_slot(board, params_.tal_mode);
         nnue_.reset(board, *nnue_bank_, search_slot_);
     }
 
+    // Stagger Lazy SMP helper start depths and periodically skip depths so threads
+    // diverge naturally across the shared lockless transposition table.
     Score prev_score = 0;
-    for (int depth = 1; depth <= limits.max_depth; ++depth) {
+    int start_depth = (thread_id_ > 0 && limits.max_depth >= 2) ? (1 + (thread_id_ & 1)) : 1;
+    for (int depth = start_depth; depth <= limits.max_depth; ++depth) {
+        if (thread_id_ > 0 && depth >= 3 && ((depth + thread_id_) % 3 == 0) && depth + 1 <= limits.max_depth) {
+            continue;
+        }
         Score alpha = -SCORE_INF;
         Score beta  = SCORE_INF;
         Score delta = 35;
@@ -720,15 +746,19 @@ SearchResult Searcher::think(Board& board, const SearchLimits& limits, bool uci_
         Score score = 0;
         while (true) {
             score = negamax(board, depth, 0, alpha, beta, false);
-            if (stop_.load(std::memory_order_relaxed)) break;
+            if (stop_.load(std::memory_order_relaxed) ||
+                (shared_stop_ && shared_stop_->load(std::memory_order_relaxed))) {
+                stop_.store(true, std::memory_order_relaxed);
+                break;
+            }
 
-            if (score <= alpha) {
+            if (score <= alpha && alpha > -SCORE_INF) {
                 alpha = std::max(-SCORE_INF, alpha - delta);
-                delta *= 2;
+                delta = std::min<Score>(delta * 2, SCORE_INF);
                 if (delta >= 500) alpha = -SCORE_INF;
-            } else if (score >= beta) {
+            } else if (score >= beta && beta < SCORE_INF) {
                 beta = std::min(SCORE_INF, beta + delta);
-                delta *= 2;
+                delta = std::min<Score>(delta * 2, SCORE_INF);
                 if (delta >= 500) beta = SCORE_INF;
             } else {
                 break;
@@ -742,13 +772,18 @@ SearchResult Searcher::think(Board& board, const SearchLimits& limits, bool uci_
         result.ponder_move = (pv_len_[0] > 1) ? pv_table_[0][1] : MOVE_NONE;
         result.score = score;
         result.depth = depth;
+        if (shared_nodes_ && stats_.nodes > reported_nodes_) {
+            shared_nodes_->fetch_add(stats_.nodes - reported_nodes_, std::memory_order_relaxed);
+            reported_nodes_ = stats_.nodes;
+        }
         result.stats = stats_;
 
         if (uci_output) {
             auto ms = std::max<int64_t>(1, std::chrono::duration_cast<std::chrono::milliseconds>(
                                                std::chrono::steady_clock::now() - start_time_)
                                                .count());
-            uint64_t nps = (stats_.nodes * 1000ULL) / uint64_t(ms);
+            uint64_t disp_nodes = shared_nodes_ ? shared_nodes_->load(std::memory_order_relaxed) : stats_.nodes;
+            uint64_t nps = (disp_nodes * 1000ULL) / uint64_t(ms);
             std::cout << "info depth " << depth << " seldepth " << stats_.seldepth;
             if (std::abs(score) >= SCORE_MATE_IN) {
                 int mate_plies = SCORE_MATE - std::abs(score);
@@ -757,7 +792,7 @@ SearchResult Searcher::think(Board& board, const SearchLimits& limits, bool uci_
             } else {
                 std::cout << " score cp " << score;
             }
-            std::cout << " nodes " << stats_.nodes
+            std::cout << " nodes " << disp_nodes
                       << " nps " << nps
                       << " hashfull " << tt_.hashfull()
                       << " time " << ms
@@ -782,8 +817,8 @@ SearchResult Searcher::think(Board& board, const SearchLimits& limits, bool uci_
         }
     }
 
-    // Dark Forest v3: run ONCE on final completed depth when sharp candidates sit close to best_move
-    if (params_.tal_mode && params_.dark_forest_max_cp > 0 &&
+    // Dark Forest v3: run ONCE on Thread 0 final completed depth when sharp candidates sit close to best_move
+    if (thread_id_ == 0 && params_.tal_mode && params_.dark_forest_max_cp > 0 &&
         result.depth >= 6 && std::abs(result.score) < 260 &&
         root_legal.size() > 1 && !stop_.load(std::memory_order_relaxed)) {
 
@@ -840,10 +875,11 @@ SearchResult Searcher::think(Board& board, const SearchLimits& limits, bool uci_
                             auto ms = std::max<int64_t>(1, std::chrono::duration_cast<std::chrono::milliseconds>(
                                                                std::chrono::steady_clock::now() - start_time_)
                                                                .count());
-                            uint64_t nps = (stats_.nodes * 1000ULL) / uint64_t(ms);
+                            uint64_t disp_nodes = shared_nodes_ ? shared_nodes_->load(std::memory_order_relaxed) : stats_.nodes;
+                            uint64_t nps = (disp_nodes * 1000ULL) / uint64_t(ms);
                             std::cout << "info depth " << result.depth << " seldepth " << stats_.seldepth
                                       << " score cp " << result.score
-                                      << " nodes " << stats_.nodes << " nps " << nps
+                                      << " nodes " << disp_nodes << " nps " << nps
                                       << " hashfull " << tt_.hashfull() << " time " << ms
                                       << " pv " << move_to_uci(result.best_move) << std::endl;
                         }

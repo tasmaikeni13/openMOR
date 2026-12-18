@@ -6,6 +6,19 @@ All iterations are evaluated across **two axes** using `fastchess` + Stockfish 1
 
 ---
 
+## OpenMOR — Standalone Release (Lockless Lazy SMP & Calibrated Tal Pressure)
+**What changed & why:**
+* **Lockless Hyatt XOR Transposition Table (`src/tt.hpp`):** Replaced raw 16-byte TT entries with relaxed atomic `std::bit_cast` (`key_xor`, `raw_data`) pairs so concurrent worker threads never observe torn move/score writes without mutex locks.
+* **Multi-Thread Lazy SMP (`src/search.hpp`, `src/search.cpp`, `src/main.cpp`):** Enabled `Threads 1..16` with heap-allocated per-worker `Searcher` instances, staggered helper start depths, shared stop synchronization (`shared_stop_` checked inside aspiration bounds and shutdown), and combined SMP `nodes`/`nps` reporting.
+* **Standalone Polish & Documentation:** Updated UCI identity to standalone `OpenMOR` (`id name OpenMOR`), added inline architectural comments across engine modules, tightened Tal heuristic defaults for the trained net (`Contempt=34`, `SharpTiebreak=22`, `DarkForestMax=34`, `QueenAttackKeep=32`), fixed UCI test protocol handling in `tests/test_uci_and_tactics.py`, and cleaned temporary scratch artifacts.
+
+**Final Verified Results (`4s+0.04s`, `noob_3moves.epd`):**
+* **Throughput Scaling (`movetime 500`):** `2.14M nps` (`1t`) → `7.15M–7.57M nps` (`4t`) → `11.06M–11.14M nps` (`8t`) → `12.66M–13.33M nps` (`12t`).
+* **Lazy SMP Scaling (`Threads=4` vs `Threads=1`, 24 games):** **`8–13–3` (`60.42%`, `+73.46 ± 90.85 Elo`, `95.30% LOS`)** | `Short Wins 8.33%` | `Early Sacs 8.33%` | `Avg Win Moves 45.5`.
+* **OpenMOR (`Threads=4`) vs `SF 3190` (40 games, Stockfish max limit-strength):** **`14–16–10` (`55.00%`, `+34.86 ± 72.38 Elo`, `83.26% LOS`, Est. ~3225 Elo)** | **`Sound Sac Games 20.0%`** (`Attempts 37.5%`, **`Sac Wins 35.71%`**, `4` Minor + `4` Major Sacs).
+
+---
+
 ## v0.8 — Custom Fine-Tuned `openmor_tal.nnue` (`+228 Elo`, `~3140 Elo` 1-Thread)
 **What changed & why:**
 * **Verified PyTorch-to-C++ Parity & Scale Calibration (`scripts/train_tal_nnue.py`):** Confirmed exact SCReLU `768×2 → 1024 → 1` forward-pass equivalence against `openmor.exe eval` across 13 test boards (`max_abs_err = 0.852 cp`). Calibrated per-dataset WDL temperatures (`@940` for `S1/UHO.pdist`, `@472` for Stockfish 19 depth-7) and added a `5.0x` faster bit-exact vectorized NumPy `BulletFormat` decoder plus base-weight L2 regularization (`2e-4`) and a 40k held-out validation split.
