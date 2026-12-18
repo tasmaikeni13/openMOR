@@ -1,11 +1,14 @@
 #include "board.hpp"
 #include "eval.hpp"
+#include "nnue.hpp"
 #include "search.hpp"
 #include "tt.hpp"
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <filesystem>
 #include <iostream>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -18,6 +21,38 @@ namespace {
 std::string to_lower(std::string s) {
     for (char& ch : s) ch = char(std::tolower(static_cast<unsigned char>(ch)));
     return s;
+}
+
+std::string find_asset(const std::filesystem::path& exe_dir, const std::vector<std::string>& rels) {
+    for (const auto& rel : rels) {
+        std::filesystem::path p1 = std::filesystem::current_path() / rel;
+        if (std::filesystem::exists(p1)) return p1.string();
+        if (!exe_dir.empty()) {
+            std::filesystem::path p2 = exe_dir / rel;
+            if (std::filesystem::exists(p2)) return p2.string();
+            std::filesystem::path p3 = exe_dir.parent_path() / rel;
+            if (std::filesystem::exists(p3)) return p3.string();
+        }
+    }
+    return "";
+}
+
+void load_default_nnues(NnueBank& bank, const char* argv0) {
+    std::filesystem::path exe_dir;
+    if (argv0) exe_dir = std::filesystem::path(argv0).parent_path();
+
+    std::string custom_tal = find_asset(exe_dir, {"data/nets/openmor_tal.nnue", "openmor_tal.nnue"});
+    if (!custom_tal.empty()) {
+        bank.load_all_from(custom_tal);
+        return;
+    }
+
+    std::string mg = find_asset(exe_dir, {"data/nets/base/fingolfin.nnue", "nets/fingolfin.nnue"});
+    std::string eg = find_asset(exe_dir, {"data/nets/base/finarfin.nnue", "nets/finarfin.nnue"});
+    std::string sc = find_asset(exe_dir, {"data/nets/base/feanor.nnue", "nets/feanor.nnue"});
+    if (!mg.empty()) bank.load_slot(0, mg);
+    if (!eg.empty()) bank.load_slot(1, eg);
+    if (!sc.empty()) bank.load_slot(2, sc);
 }
 
 void run_perft_divide(Board& board, int depth) {
@@ -36,6 +71,68 @@ void run_perft_divide(Board& board, int depth) {
                   std::chrono::steady_clock::now() - t0)
                   .count();
     std::cout << "Nodes searched: " << total << " (" << ms << " ms)\n";
+}
+
+bool run_nnue_verification(const NnueBank& bank) {
+    if (!bank.ready()) {
+        std::cerr << "NNUE bank not loaded\n";
+        return false;
+    }
+    static const char* FENS[] = {
+        Board::STARTPOS_FEN,
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+        "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+        "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+        "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8"
+    };
+
+    auto eval_inc = std::make_unique<NnueEvaluator>();
+    int checked = 0;
+    uint64_t rng = 0x9e3779b97f4a7c15ULL;
+    auto next_rng = [&]() -> uint64_t {
+        rng ^= rng >> 12; rng ^= rng << 25; rng ^= rng >> 27;
+        return rng * 0x2545F4914F6CDD1DULL;
+    };
+
+    for (const char* fen : FENS) {
+        Board b;
+        b.set_fen(fen);
+        int slot0 = bank.select_slot(b, true);
+        eval_inc->reset(b, bank, slot0);
+
+        for (int game = 0; game < 30; ++game) {
+            Board cur = b;
+            eval_inc->reset(cur, bank, bank.select_slot(cur, true));
+            std::vector<Move> played;
+
+            for (int ply = 0; ply < 24; ++ply) {
+                MoveList list;
+                cur.generate_legal(list, GEN_ALL);
+                if (list.size() == 0) break;
+
+                Move m = list.moves[next_rng() % uint64_t(list.size())];
+                eval_inc->push_move(cur, m, eval_inc->current_net_id());
+                cur.make_move(m);
+                played.push_back(m);
+
+                int slot = bank.select_slot(cur, true);
+                Score inc_s = eval_inc->evaluate(cur, bank, slot);
+                Score ref_s = eval_inc->evaluate_refresh_only(cur, bank.get(slot));
+                ++checked;
+                if (inc_s != ref_s) {
+                    std::cerr << "NNUE MISMATCH at fen=" << cur.fen()
+                              << " inc=" << inc_s << " ref=" << ref_s << "\n";
+                    return false;
+                }
+            }
+            for (int i = int(played.size()) - 1; i >= 0; --i) {
+                cur.unmake_move(played[i]);
+                eval_inc->pop();
+            }
+        }
+    }
+    std::cout << "NNUE incremental == refresh verified across " << checked << " positions!\n";
+    return true;
 }
 
 void run_bench(TranspositionTable& tt, Searcher& searcher) {
@@ -68,11 +165,15 @@ void run_bench(TranspositionTable& tt, Searcher& searcher) {
 }
 
 void print_uci_options(const TalParams& p) {
-    std::cout << "id name OpenMOR 0.5\n"
+    std::cout << "id name OpenMOR 0.6\n"
               << "id author OpenMOR Contributors\n"
               << "option name Hash type spin default 64 min 1 max 2048\n"
               << "option name Threads type spin default 1 min 1 max 1\n"
               << "option name TalMode type check default " << (p.tal_mode ? "true" : "false") << "\n"
+              << "option name UseNNUE type check default " << (p.use_nnue ? "true" : "false") << "\n"
+              << "option name NnueMG type string default <auto>\n"
+              << "option name NnueEG type string default <auto>\n"
+              << "option name NnueSac type string default <auto>\n"
               << "option name DynamicAttackPct type spin default " << p.dynamic_attack_pct << " min 50 max 250\n"
               << "option name GeometryWeightPct type spin default " << p.geometry_weight_pct << " min 50 max 250\n"
               << "option name QueenAttackKeep type spin default " << p.queen_attack_keep << " min 0 max 100\n"
@@ -86,10 +187,17 @@ void print_uci_options(const TalParams& p) {
 
 int main(int argc, char** argv) {
     init_tables();
-    Board board;
-    TranspositionTable tt(64);
-    Searcher searcher(tt);
+    auto board_ptr = std::make_unique<Board>();
+    Board& board = *board_ptr;
+    auto tt_ptr = std::make_unique<TranspositionTable>(64);
+    TranspositionTable& tt = *tt_ptr;
+    auto nnue_bank_ptr = std::make_unique<NnueBank>();
+    NnueBank& nnue_bank = *nnue_bank_ptr;
+    load_default_nnues(nnue_bank, argc > 0 ? argv[0] : nullptr);
+    auto searcher_ptr = std::make_unique<Searcher>(tt, &nnue_bank);
+    Searcher& searcher = *searcher_ptr;
     TalParams params;
+    searcher.set_params(params);
 
     if (argc >= 3 && std::string(argv[1]) == "--perft") {
         int depth = std::stoi(argv[2]);
@@ -100,6 +208,9 @@ int main(int argc, char** argv) {
         }
         run_perft_divide(board, depth);
         return 0;
+    }
+    if (argc >= 2 && std::string(argv[1]) == "--test-nnue") {
+        return run_nnue_verification(nnue_bank) ? 0 : 1;
     }
     if (argc >= 2 && std::string(argv[1]) == "bench") {
         run_bench(tt, searcher);
@@ -139,18 +250,23 @@ int main(int argc, char** argv) {
                     name += lw;
                 } else if (reading_val) {
                     if (!val.empty()) val += ' ';
-                    val += to_lower(word);
+                    val += word; // preserve path casing for file paths
                 }
             }
+            std::string lval = to_lower(val);
             try {
-                if (name == "hash") tt.resize(std::stoull(val));
-                else if (name == "talmode") params.tal_mode = (val == "true" || val == "1");
-                else if (name == "dynamicattackpct") params.dynamic_attack_pct = std::stoi(val);
-                else if (name == "geometryweightpct") params.geometry_weight_pct = std::stoi(val);
-                else if (name == "queenattackkeep") params.queen_attack_keep = std::stoi(val);
-                else if (name == "contempt") params.contempt_cp = std::stoi(val);
-                else if (name == "sharptiebreak") params.sharp_tiebreak_cp = std::stoi(val);
-                else if (name == "darkforestmax") params.dark_forest_max_cp = std::stoi(val);
+                if (name == "hash") tt.resize(std::stoull(lval));
+                else if (name == "talmode") params.tal_mode = (lval == "true" || lval == "1");
+                else if (name == "usennue") params.use_nnue = (lval == "true" || lval == "1");
+                else if (name == "nnuemg" && val != "<auto>") nnue_bank.load_slot(0, val);
+                else if (name == "nnueeg" && val != "<auto>") nnue_bank.load_slot(1, val);
+                else if (name == "nnuesac" && val != "<auto>") nnue_bank.load_slot(2, val);
+                else if (name == "dynamicattackpct") params.dynamic_attack_pct = std::stoi(lval);
+                else if (name == "geometryweightpct") params.geometry_weight_pct = std::stoi(lval);
+                else if (name == "queenattackkeep") params.queen_attack_keep = std::stoi(lval);
+                else if (name == "contempt") params.contempt_cp = std::stoi(lval);
+                else if (name == "sharptiebreak") params.sharp_tiebreak_cp = std::stoi(lval);
+                else if (name == "darkforestmax") params.dark_forest_max_cp = std::stoi(lval);
             } catch (...) {}
             searcher.set_params(params);
         } else if (token == "position") {
@@ -217,11 +333,21 @@ int main(int argc, char** argv) {
         } else if (token == "stop") {
             join_search();
         } else if (token == "eval") {
-            EvalSummary ev = evaluate_full(board, params);
-            std::cout << "FEN: " << board.fen() << "\n"
-                      << "Eval (stm): " << ev.score << " cp | Phase: " << ev.phase
-                      << " | KingDanger W/B: " << ev.king_danger[WHITE]
-                      << "/" << ev.king_danger[BLACK] << std::endl;
+            if (params.use_nnue && nnue_bank.ready()) {
+                int slot = nnue_bank.select_slot(board, params.tal_mode);
+                Score ns = NnueEvaluator().evaluate_refresh_only(board, nnue_bank.get(slot));
+                int kd[2]{};
+                compute_king_danger(board, kd);
+                std::cout << "FEN: " << board.fen() << "\n"
+                          << "NNUE Eval (stm, slot=" << slot << "): " << ns
+                          << " cp | KingDanger W/B: " << kd[WHITE] << "/" << kd[BLACK] << std::endl;
+            } else {
+                EvalSummary ev = evaluate_full(board, params);
+                std::cout << "FEN: " << board.fen() << "\n"
+                          << "Eval (stm): " << ev.score << " cp | Phase: " << ev.phase
+                          << " | KingDanger W/B: " << ev.king_danger[WHITE]
+                          << "/" << ev.king_danger[BLACK] << std::endl;
+            }
         } else if (token == "bench") {
             join_search();
             run_bench(tt, searcher);

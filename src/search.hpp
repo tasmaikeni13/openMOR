@@ -2,6 +2,7 @@
 
 #include "board.hpp"
 #include "eval.hpp"
+#include "nnue.hpp"
 #include "tt.hpp"
 #include <atomic>
 #include <chrono>
@@ -38,8 +39,9 @@ struct SearchResult {
 
 class Searcher {
 public:
-    explicit Searcher(TranspositionTable& tt);
+    explicit Searcher(TranspositionTable& tt, const NnueBank* nnue_bank = nullptr);
 
+    void set_nnue_bank(const NnueBank* bank) { nnue_bank_ = bank; }
     void set_params(const TalParams& p) { params_ = p; }
     const TalParams& params() const { return params_; }
     void request_stop() { stop_.store(true, std::memory_order_relaxed); }
@@ -49,6 +51,8 @@ public:
 
 private:
     TranspositionTable& tt_;
+    const NnueBank* nnue_bank_ = nullptr;
+    NnueEvaluator nnue_{};
     TalParams params_{};
 
     std::atomic<bool> stop_{false};
@@ -70,6 +74,14 @@ private:
     Piece piece_stack_[MAX_PLY]{};
     EvalSummary eval_stack_[MAX_PLY]{};
     Move excluded_stack_[MAX_PLY]{};
+
+    bool use_nnue() const { return params_.use_nnue && nnue_bank_ && nnue_bank_->ready(); }
+    void do_move(Board& board, int ply, Move m);
+    void undo_move(Board& board, Move m);
+    void do_null_move(Board& board, int ply);
+    void undo_null_move(Board& board);
+    EvalSummary eval_node(const Board& board);
+    Score eval_score(const Board& board);
 
     bool check_stop();
     Score negamax(Board& board, int depth, int ply, Score alpha, Score beta, bool cutnode);

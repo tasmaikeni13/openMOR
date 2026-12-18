@@ -7,6 +7,7 @@ namespace openmor {
 struct TalParams {
     // Set tal_mode = false for plain baseline during A/B comparisons
     bool tal_mode = true;
+    bool use_nnue = true;
 
     // Symmetric dynamic evaluation scaling (never hallucinates asymmetrically)
     int dynamic_attack_pct  = 122; // Symmetric scaling (%) on king-ring danger
@@ -27,5 +28,6 @@ struct EvalSummary {
 
 EvalSummary evaluate_full(const Board& board, const TalParams& params);
 Score evaluate(const Board& board, const TalParams& params);
+void compute_king_danger(const Board& board, int kd[2]);
 
 } // namespace openmor

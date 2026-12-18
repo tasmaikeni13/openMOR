@@ -42,10 +42,67 @@ inline int16_t apply_gravity(int16_t cur, int bonus) {
 
 } // namespace
 
-Searcher::Searcher(TranspositionTable& tt)
-    : tt_(tt), cont_history_(12ULL * 64 * 12 * 64, 0) {
+Searcher::Searcher(TranspositionTable& tt, const NnueBank* nnue_bank)
+    : tt_(tt), nnue_bank_(nnue_bank), cont_history_(12ULL * 64 * 12 * 64, 0) {
     init_lmr();
     clear_heuristics();
+}
+
+void Searcher::do_move(Board& board, int ply, Move m) {
+    Piece mp = board.piece_on(move_from(m));
+    if (use_nnue()) {
+        nnue_.push_move(board, m, nnue_.current_net_id());
+    }
+    board.make_move(m);
+    tt_.prefetch(board.key());
+    move_stack_[ply] = m;
+    piece_stack_[ply] = mp;
+}
+
+void Searcher::undo_move(Board& board, Move m) {
+    board.unmake_move(m);
+    if (use_nnue()) nnue_.pop();
+}
+
+void Searcher::do_null_move(Board& board, int ply) {
+    if (use_nnue()) nnue_.push_null();
+    board.make_null_move();
+    move_stack_[ply] = MOVE_NONE;
+    piece_stack_[ply] = NO_PIECE;
+}
+
+void Searcher::undo_null_move(Board& board) {
+    board.unmake_null_move();
+    if (use_nnue()) nnue_.pop();
+}
+
+EvalSummary Searcher::eval_node(const Board& board) {
+    if (use_nnue()) {
+        EvalSummary es;
+        int slot = nnue_bank_->select_slot(board, params_.tal_mode);
+        es.score = nnue_.evaluate(board, *nnue_bank_, slot);
+        es.phase = board.phase_256();
+        compute_king_danger(board, es.king_danger);
+        if (params_.tal_mode && params_.queen_attack_keep > 0 &&
+            board.pieces(WHITE, QUEEN) && board.pieces(BLACK, QUEEN) && es.phase > 40) {
+            int lead = es.king_danger[BLACK] - es.king_danger[WHITE];
+            int bonus = 0;
+            if (lead >= 35) bonus = params_.queen_attack_keep / 2;
+            else if (lead <= -35) bonus = -params_.queen_attack_keep / 2;
+            if (board.side_to_move() == BLACK) bonus = -bonus;
+            es.score += bonus;
+        }
+        return es;
+    }
+    return evaluate_full(board, params_);
+}
+
+Score Searcher::eval_score(const Board& board) {
+    if (use_nnue()) {
+        int slot = nnue_bank_->select_slot(board, params_.tal_mode);
+        return nnue_.evaluate(board, *nnue_bank_, slot);
+    }
+    return evaluate(board, params_);
 }
 
 void Searcher::clear_heuristics() {
@@ -169,7 +226,7 @@ Score Searcher::qsearch(Board& board, int ply, int qply, Score alpha, Score beta
     ++stats_.qnodes;
     if (ply > stats_.seldepth) stats_.seldepth = ply;
 
-    if (ply >= MAX_PLY - 1) return evaluate(board, params_);
+    if (ply >= MAX_PLY - 1) return eval_score(board);
     if (board.is_repetition(ply) || board.halfmove_clock() >= 100 || board.is_material_draw()) {
         if (params_.tal_mode) {
             int c = params_.contempt_cp / 2;
@@ -181,7 +238,7 @@ Score Searcher::qsearch(Board& board, int ply, int qply, Score alpha, Score beta
     bool in_chk = board.in_check();
     Score stand_pat = -SCORE_INF;
     if (!in_chk) {
-        stand_pat = evaluate(board, params_);
+        stand_pat = eval_score(board);
         if (stand_pat >= beta) return beta;
         if (stand_pat > alpha) alpha = stand_pat;
     }
@@ -227,12 +284,9 @@ Score Searcher::qsearch(Board& board, int ply, int qply, Score alpha, Score beta
             }
         }
 
-        Piece moved_p = board.piece_on(move_from(m));
-        board.make_move(m);
-        move_stack_[ply] = m;
-        piece_stack_[ply] = moved_p;
+        do_move(board, ply, m);
         Score s = -qsearch(board, ply + 1, qply + 1, -beta, -alpha);
-        board.unmake_move(m);
+        undo_move(board, m);
 
         if (stop_.load(std::memory_order_relaxed)) return alpha;
         if (s >= beta) return beta;
@@ -263,7 +317,7 @@ Score Searcher::negamax(Board& board, int depth, int ply, Score alpha, Score bet
     Move excluded = excluded_stack_[ply];
 
     if (!root_node) {
-        if (ply >= MAX_PLY - 1) return evaluate(board, params_);
+        if (ply >= MAX_PLY - 1) return eval_score(board);
         if (board.is_repetition(ply) || board.halfmove_clock() >= 100 || board.is_material_draw()) {
             if (params_.tal_mode) {
                 int c = params_.contempt_cp / 2;
@@ -292,7 +346,7 @@ Score Searcher::negamax(Board& board, int depth, int ply, Score alpha, Score bet
         }
     }
 
-    EvalSummary ev = evaluate_full(board, params_);
+    EvalSummary ev = eval_node(board);
     eval_stack_[ply] = ev;
     Score static_eval = (tt_hit && tte->static_eval != 0) ? Score(tte->static_eval) : ev.score;
     bool improving = (!in_chk && ply >= 2 && eval_stack_[ply].score > eval_stack_[ply - 2].score);
@@ -320,11 +374,9 @@ Score Searcher::negamax(Board& board, int depth, int ply, Score alpha, Score bet
             our_danger < 85 && board.has_non_pawn_material(us) &&
             (ply == 0 || move_stack_[ply - 1] != MOVE_NONE)) {
             int R = 3 + depth / 4 + std::min(2, (static_eval - beta) / 200);
-            board.make_null_move();
-            move_stack_[ply] = MOVE_NONE;
-            piece_stack_[ply] = NO_PIECE;
+            do_null_move(board, ply);
             Score null_score = -negamax(board, depth - R, ply + 1, -beta, -beta + 1, !cutnode);
-            board.unmake_null_move();
+            undo_null_move(board);
             if (stop_.load(std::memory_order_relaxed)) return alpha;
             if (null_score >= beta) {
                 return (null_score >= SCORE_MATE_IN) ? beta : null_score;
@@ -353,15 +405,12 @@ Score Searcher::negamax(Board& board, int depth, int ply, Score alpha, Score bet
                 Move cm = pc_caps.moves[pi];
                 if (!board.is_legal(cm) || !board.see_ge(cm, min_see)) continue;
                 ++tried;
-                Piece mp = board.piece_on(move_from(cm));
-                board.make_move(cm);
-                move_stack_[ply] = cm;
-                piece_stack_[ply] = mp;
+                do_move(board, ply, cm);
                 Score ps = -qsearch(board, ply + 1, 0, -pc_beta, -pc_beta + 1);
                 if (ps >= pc_beta) {
                     ps = -negamax(board, pc_depth, ply + 1, -pc_beta, -pc_beta + 1, !cutnode);
                 }
-                board.unmake_move(cm);
+                undo_move(board, cm);
                 if (stop_.load(std::memory_order_relaxed)) return alpha;
                 if (ps >= pc_beta) return ps;
             }
@@ -467,10 +516,7 @@ Score Searcher::negamax(Board& board, int depth, int ply, Score alpha, Score bet
         if (tactical && cap_cnt < MAX_MOVES) caps_tried[cap_cnt++] = m;
 
         Piece moved_p = board.piece_on(move_from(m));
-        board.make_move(m);
-        tt_.prefetch(board.key());
-        move_stack_[ply] = m;
-        piece_stack_[ply] = moved_p;
+        do_move(board, ply, m);
 
         Score score = -SCORE_INF;
         if (moves_searched == 0) {
@@ -517,7 +563,7 @@ Score Searcher::negamax(Board& board, int depth, int ply, Score alpha, Score bet
             }
         }
 
-        board.unmake_move(m);
+        undo_move(board, m);
         ++moves_searched;
 
         if (stop_.load(std::memory_order_relaxed)) return alpha;
@@ -631,6 +677,10 @@ SearchResult Searcher::think(Board& board, const SearchLimits& limits, bool uci_
     if (root_legal.size() == 0) return result;
     result.best_move = root_legal.moves[0];
 
+    if (use_nnue()) {
+        nnue_.reset(board, *nnue_bank_, nnue_bank_->select_slot(board, params_.tal_mode));
+    }
+
     Score prev_score = 0;
     for (int depth = 1; depth <= limits.max_depth; ++depth) {
         Score alpha = -SCORE_INF;
@@ -737,12 +787,9 @@ SearchResult Searcher::think(Board& board, const SearchLimits& limits, bool uci_
                 if (checked >= 3) break;
                 ++checked;
 
-                Piece mp = board.piece_on(move_from(m));
-                board.make_move(m);
-                move_stack_[0] = m;
-                piece_stack_[0] = mp;
+                do_move(board, 0, m);
                 Score rs = -negamax(board, probe_d, 1, -result.score - params_.dark_forest_max_cp - 10, -result.score + params_.dark_forest_max_cp + 10, false);
-                board.unmake_move(m);
+                undo_move(board, m);
                 if (stop_.load(std::memory_order_relaxed)) break;
 
                 if (rs >= result.score - params_.dark_forest_max_cp && rs > -SCORE_MATE_IN) {
@@ -765,8 +812,15 @@ SearchResult Searcher::think(Board& board, const SearchLimits& limits, bool uci_
                         result.score = best_it->raw;
                         ++stats_.sharp_tiebreaks;
                         if (uci_output) {
-                            std::cout << "info string DarkForest override " << move_to_uci(result.best_move)
-                                      << " raw " << best_it->raw << " total " << best_it->total << std::endl;
+                            auto ms = std::max<int64_t>(1, std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                               std::chrono::steady_clock::now() - start_time_)
+                                                               .count());
+                            uint64_t nps = (stats_.nodes * 1000ULL) / uint64_t(ms);
+                            std::cout << "info depth " << result.depth << " seldepth " << stats_.seldepth
+                                      << " score cp " << result.score
+                                      << " nodes " << stats_.nodes << " nps " << nps
+                                      << " hashfull " << tt_.hashfull() << " time " << ms
+                                      << " pv " << move_to_uci(result.best_move) << std::endl;
                         }
                     }
                 }
@@ -781,18 +835,15 @@ int Searcher::dark_forest_pressure(Board& board, Move cand, Score raw_score) {
     Color us = board.side_to_move();
     Color them = ~us;
     bool is_sac = !is_castle(cand) && !board.see_ge(cand, -30);
-    Piece mp = board.piece_on(move_from(cand));
 
-    board.make_move(cand);
-    move_stack_[0] = cand;
-    piece_stack_[0] = mp;
-    EvalSummary post_ev = evaluate_full(board, params_);
+    do_move(board, 0, cand);
+    EvalSummary post_ev = eval_node(board);
     int enemy_kd = post_ev.king_danger[them];
 
     MoveList replies;
     board.generate_legal(replies, GEN_ALL);
     if (replies.size() <= 1) {
-        board.unmake_move(cand);
+        undo_move(board, cand);
         return (enemy_kd >= 50 || is_sac) ? 18 : 0;
     }
 
@@ -804,16 +855,13 @@ int Searcher::dark_forest_pressure(Board& board, Move cand, Score raw_score) {
 
     for (int i = 0; i < cnt; ++i) {
         Move r = replies.moves[i];
-        Piece rp = board.piece_on(move_from(r));
-        board.make_move(r);
-        move_stack_[1] = r;
-        piece_stack_[1] = rp;
+        do_move(board, 1, r);
         Score s = negamax(board, 2, 2, raw_score - 200, raw_score + 250, false);
-        int kd = evaluate_full(board, params_).king_danger[them];
-        board.unmake_move(r);
+        int kd = eval_node(board).king_danger[them];
+        undo_move(board, r);
         reply_scores[i] = s;
         if (stop_.load(std::memory_order_relaxed)) {
-            board.unmake_move(cand);
+            undo_move(board, cand);
             return 0;
         }
         if (s < opp_best) {
@@ -822,7 +870,7 @@ int Searcher::dark_forest_pressure(Board& board, Move cand, Score raw_score) {
             post_best_kd = kd;
         }
     }
-    board.unmake_move(cand);
+    undo_move(board, cand);
 
     // Filter trivial recaptures where opponent safely absorbs everything and extinguishes king attack
     if (opp_best_m != MOVE_NONE && is_capture(opp_best_m) &&

@@ -6,6 +6,22 @@ All iterations are evaluated across **two axes** using `fastchess` + Stockfish 1
 
 ---
 
+## v0.6 — From-Scratch AVX2 SCReLU NNUE Engine (`768×2 → 1024 → 1`) + Fine-Tuning Toolkit
+**What changed & why:**
+* **AVX2 Incremental NNUE Evaluator (`src/nnue.hpp`, `src/nnue.cpp`):** Implemented a clean from-scratch `768×2 → 1024 → 1` SCReLU dual-perspective accumulator stack (`QA=255, QB=64, SCALE=400`) with lazy materialization and 3-slot phase/sacrifice switching (`fingolfin` MG, `finarfin` EG, `feanor` Sacrifice MIT base nets).
+* **Hybrid Safety Guard (`src/eval.cpp`, `src/search.cpp`):** Combined NNUE evaluation with fast bitboard `compute_king_danger` guards for NMP/RFP and Dark Forest v3 tiebreaking.
+* **Verified Zero Accumulator Drift:** `--test-nnue` confirmed incremental updates match full refresh bit-for-bit across `3,596` positions.
+* **Training & Weight-Editing Lab (`scripts/train_tal_nnue.py`):** Added Sacrifice Task-Vector weight steering (`W_feanor + α*(W_feanor - W_fingolfin)`), Hugging Face `BulletFormat` aggressive streaming filter, Stockfish-19 Mikhail Tal PGN rescoring, and CUDA SCReLU fine-tuning.
+
+**Results:**
+* **Bench (depth 8, 6 positions):** `91,673 nodes` in `105 ms` (`873k nps`).
+* **OpenMOR v0.6 vs Stockfish 19 (`4s+0.04s`, 1 thread, 24 games/rung):**
+  * vs **SF 2800:** **`11–4–9` (`54.17%`, Est. ~2829)** | `Sacs 20.83%` | `BadDraws 0.0%` | `Index 67.0`
+  * vs **SF 3000:** **`13–6–5` (`66.67%`, Est. ~3120)** | `Sacs 29.17%` | `Index 53.84`
+  * vs **SF 3150:** **`2–8–14` (`25.00%`, Est. ~2959)** | `Sacs 16.67%` | `Index 21.25`
+
+---
+
 ## v0.5 — Symmetric Queen-Attack Retention & Dark Forest v3 Final-Depth Tiebreaker
 **What changed & why:**
 * **Symmetric Queen-Retention Bonus (`src/eval.cpp`):** When both Queens are on the board, whichever side leads in king danger (`>= 30`) gets `+22 cp` initiative credit — motivating the attacker to avoid Queen trades while remaining 100% symmetric (zero horizon oscillation).

@@ -410,4 +410,69 @@ Score evaluate(const Board& board, const TalParams& params) {
     return evaluate_full(board, params).score;
 }
 
+void compute_king_danger(const Board& board, int kd[2]) {
+    const Bitboard occ = board.occupied();
+    const Square wksq = board.king_sq(WHITE);
+    const Square bksq = board.king_sq(BLACK);
+
+    for (int ci = 0; ci < 2; ++ci) {
+        Color attacker = Color(ci);
+        Color defender = ~attacker;
+        Square def_ksq = (defender == WHITE) ? wksq : bksq;
+        Bitboard ring = KING_RING_BB[defender][def_ksq];
+        Bitboard our_pawns = board.pieces(attacker, PAWN);
+        Bitboard def_pawns = board.pieces(defender, PAWN);
+
+        int units = 0;
+        int cnt = 0;
+
+        Bitboard b = board.pieces(attacker, KNIGHT);
+        while (b) {
+            Bitboard att = KNIGHT_ATTACKS[pop_lsb(b)] & ring;
+            if (att) { ++cnt; units += 2 * popcount(att); }
+        }
+        b = board.pieces(attacker, BISHOP);
+        while (b) {
+            Bitboard att = bishop_attacks(pop_lsb(b), occ ^ board.pieces(attacker, QUEEN)) & ring;
+            if (att) { ++cnt; units += 2 * popcount(att); }
+        }
+        b = board.pieces(attacker, ROOK);
+        while (b) {
+            Square s = pop_lsb(b);
+            int f = file_of(s);
+            if (!(our_pawns & FILE_BB[f]) && std::abs(f - file_of(def_ksq)) <= 1) {
+                units += (!(def_pawns & FILE_BB[f])) ? 4 : 2;
+            }
+            Bitboard att = rook_attacks(s, occ ^ board.pieces(attacker, QUEEN, ROOK)) & ring;
+            if (att) { ++cnt; units += 3 * popcount(att); }
+        }
+        b = board.pieces(attacker, QUEEN);
+        while (b) {
+            Bitboard att = queen_attacks(pop_lsb(b), occ) & ring;
+            if (att) { ++cnt; units += 5 * popcount(att); }
+        }
+
+        int kf = std::clamp(file_of(def_ksq), 1, 6);
+        int kr = relative_rank_sq(defender, def_ksq);
+        if (kr <= 1) {
+            for (int df = -1; df <= 1; ++df) {
+                int f = kf + df;
+                if (!(def_pawns & FILE_BB[f])) units += 4;
+                if (!(our_pawns & FILE_BB[f])) units += 2;
+            }
+        } else {
+            units += 6;
+        }
+
+        if (cnt >= 2 || (cnt >= 1 && board.pieces(attacker, QUEEN))) {
+            int scaled = units + cnt * 3;
+            int danger = (scaled * scaled) / 5;
+            if (!board.pieces(attacker, QUEEN)) danger = (danger * 45) / 100;
+            kd[defender] = std::min(danger, 650);
+        } else {
+            kd[defender] = std::min(units * 2, 40);
+        }
+    }
+}
+
 } // namespace openmor
