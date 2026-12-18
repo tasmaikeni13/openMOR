@@ -77,6 +77,7 @@ private:
 
     int score_move(const Board& board, Move m, Move tt_move, int ply, Color us, Square enemy_ksq) const;
     bool is_attacking_move(const Board& board, Move m, Color us, Square enemy_ksq) const;
+    int dark_forest_pressure(Board& board, Move cand, Score raw_score);
     void update_history(Color us, Move m, int bonus);
     void update_cont_history(int ply, Piece p, Square to, int bonus);
     void update_cap_history(Piece p, Square to, PieceType cap_pt, int bonus);

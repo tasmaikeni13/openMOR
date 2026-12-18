@@ -378,6 +378,15 @@ EvalSummary evaluate_full(const Board& board, const TalParams& params) {
     mg += ((geom_score[WHITE] - geom_score[BLACK]) * geo_pct) / 100;
     eg += ((geom_score[WHITE] - geom_score[BLACK]) * 40) / 100;
 
+    // Symmetric attacker queen-retention incentive: when both queens are on the board,
+    // whoever leads in king danger keeps an initiative premium (attacker avoids Q-trades, defender seeks them)
+    if (params.tal_mode && params.queen_attack_keep > 0 &&
+        board.pieces(WHITE, QUEEN) && board.pieces(BLACK, QUEEN)) {
+        int lead = danger_to[BLACK] - danger_to[WHITE];
+        if (lead >= 30) mg += params.queen_attack_keep;
+        else if (lead <= -30) mg -= params.queen_attack_keep;
+    }
+
     // Opposite-colored bishop endgame draw scaling
     if (res.phase < 64 && !board.pieces(WHITE, ROOK, QUEEN) && !board.pieces(BLACK, ROOK, QUEEN)) {
         Bitboard wb = board.pieces(WHITE, BISHOP), bb = board.pieces(BLACK, BISHOP);

@@ -6,6 +6,17 @@ All iterations are evaluated across **two axes** using `fastchess` + Stockfish 1
 
 ---
 
+## v0.5 — Symmetric Queen-Attack Retention & Dark Forest v3 Final-Depth Tiebreaker
+**What changed & why:**
+* **Symmetric Queen-Retention Bonus (`src/eval.cpp`):** When both Queens are on the board, whichever side leads in king danger (`>= 30`) gets `+22 cp` initiative credit — motivating the attacker to avoid Queen trades while remaining 100% symmetric (zero horizon oscillation).
+* **Dark Forest v3 (`src/search.cpp`):** Runs *once* on the final completed depth (`>= 6`, `|score| < 260 cp`) across up to 3 sharp candidate moves within `24 cp`, filtering trivial recaptures and rewarding narrow opponent survival (`<= 2` safe replies) and sustained post-reply king danger (`>= 65–75`).
+
+**Results:**
+* **Bench (depth 8, 6 positions):** `142,848 nodes` in **`107 ms` (`1.34M NPS`)**.
+* **A/B vs `OpenMOR_Neutral` (40 games, `4s+0.04s`):** `9–15–16` (**41.25%**, `-61.4 Elo`), with **Bad Draws slashed by more than half** (`12.5%` vs Neutral `30.0%`), **Early Sacrifices `7.5%`** (vs `5.0%`), and **Tal Aggression Index `53.28`** (vs Neutral `23.66`).
+
+---
+
 ## v0.4 — Fast Direct/Discovered Quiet Checks, Double Singular & Search Speedup
 **What changed & why:**
 * **Fast Quiet Check Generator (`src/board.cpp`):** Replaced expensive `GEN_QUIETS` + `gives_check()` loop at `qsearch(qply==0)` with direct bitboard check-square & discovered-check generation (`generate_quiet_checks`).

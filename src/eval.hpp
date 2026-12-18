@@ -9,12 +9,14 @@ struct TalParams {
     bool tal_mode = true;
 
     // Symmetric dynamic evaluation scaling (never hallucinates asymmetrically)
-    int dynamic_attack_pct  = 115; // Symmetric scaling (%) on king-ring danger
-    int geometry_weight_pct = 120; // Symmetric scaling (%) on batteries, 2-hop knights, loose targets
-    int contempt_cp         = 18;  // Draw-avoidance contempt (applied strictly on draw nodes)
+    int dynamic_attack_pct  = 122; // Symmetric scaling (%) on king-ring danger
+    int geometry_weight_pct = 125; // Symmetric scaling (%) on batteries, 2-hop knights, loose targets
+    int queen_attack_keep   = 22;  // Symmetric bonus to attacker when both queens are on & king_danger lead >= 30
+    int contempt_cp         = 22;  // Draw-avoidance contempt (applied strictly on draw nodes)
 
-    // Root tactical tiebreak (zero extra search cost): prefer sharp attacking/sacrificial moves within margin
-    int sharp_tiebreak_cp   = 10;
+    // Root tactical tiebreak + Dark Forest v3 (only probes top 2-3 close moves at deep root)
+    int sharp_tiebreak_cp   = 14;
+    int dark_forest_max_cp  = 24;
 };
 
 struct EvalSummary {

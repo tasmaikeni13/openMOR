@@ -68,15 +68,17 @@ void run_bench(TranspositionTable& tt, Searcher& searcher) {
 }
 
 void print_uci_options(const TalParams& p) {
-    std::cout << "id name OpenMOR 0.4\n"
+    std::cout << "id name OpenMOR 0.5\n"
               << "id author OpenMOR Contributors\n"
               << "option name Hash type spin default 64 min 1 max 2048\n"
               << "option name Threads type spin default 1 min 1 max 1\n"
               << "option name TalMode type check default " << (p.tal_mode ? "true" : "false") << "\n"
               << "option name DynamicAttackPct type spin default " << p.dynamic_attack_pct << " min 50 max 250\n"
               << "option name GeometryWeightPct type spin default " << p.geometry_weight_pct << " min 50 max 250\n"
+              << "option name QueenAttackKeep type spin default " << p.queen_attack_keep << " min 0 max 100\n"
               << "option name Contempt type spin default " << p.contempt_cp << " min 0 max 150\n"
               << "option name SharpTiebreak type spin default " << p.sharp_tiebreak_cp << " min 0 max 80\n"
+              << "option name DarkForestMax type spin default " << p.dark_forest_max_cp << " min 0 max 60\n"
               << "uciok" << std::endl;
 }
 
@@ -145,8 +147,10 @@ int main(int argc, char** argv) {
                 else if (name == "talmode") params.tal_mode = (val == "true" || val == "1");
                 else if (name == "dynamicattackpct") params.dynamic_attack_pct = std::stoi(val);
                 else if (name == "geometryweightpct") params.geometry_weight_pct = std::stoi(val);
+                else if (name == "queenattackkeep") params.queen_attack_keep = std::stoi(val);
                 else if (name == "contempt") params.contempt_cp = std::stoi(val);
                 else if (name == "sharptiebreak") params.sharp_tiebreak_cp = std::stoi(val);
+                else if (name == "darkforestmax") params.dark_forest_max_cp = std::stoi(val);
             } catch (...) {}
             searcher.set_params(params);
         } else if (token == "position") {

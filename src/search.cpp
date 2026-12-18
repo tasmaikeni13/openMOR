@@ -491,9 +491,9 @@ Score Searcher::negamax(Board& board, int depth, int ply, Score alpha, Score bet
                 R = std::clamp(R, 0, std::max(0, new_depth - 1));
             }
 
-            // At root in TalMode, use slightly wider probe around best score to detect sharp alternatives within sharp_tiebreak_cp
+            // Root sharp tiebreak during iterative deepening: only on top 8 moves at depth >= 6
             if (root_node && params_.tal_mode && params_.sharp_tiebreak_cp > 0 &&
-                depth >= 5 && std::abs(alpha) < SCORE_MATE_IN &&
+                depth >= 6 && moves_searched <= 8 && std::abs(alpha) < SCORE_MATE_IN &&
                 (gives_chk || is_attacking_move(board, m, us, enemy_ksq) || !board.see_ge(m, 0))) {
                 Score probe_alpha = alpha - params_.sharp_tiebreak_cp;
                 score = -negamax(board, new_depth - R, ply + 1, -probe_alpha - 1, -probe_alpha, true);
@@ -707,7 +707,141 @@ SearchResult Searcher::think(Board& board, const SearchLimits& limits, bool uci_
         }
     }
 
+    // Dark Forest v3: run ONCE on final completed depth when sharp candidates sit close to best_move
+    if (params_.tal_mode && params_.dark_forest_max_cp > 0 &&
+        result.depth >= 6 && std::abs(result.score) < 260 &&
+        root_legal.size() > 1 && !stop_.load(std::memory_order_relaxed)) {
+
+        bool has_time = true;
+        if (hard_limit_ms_ > 0) {
+            auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::steady_clock::now() - start_time_)
+                               .count();
+            if (elapsed >= (hard_limit_ms_ * 80) / 100) has_time = false;
+        }
+
+        if (has_time) {
+            Color us = board.side_to_move();
+            Square enemy_ksq = board.king_sq(~us);
+            int probe_d = std::max(3, result.depth - 2);
+
+            struct DFCand { Move m; Score raw; int total; };
+            std::vector<DFCand> cands;
+            cands.push_back({result.best_move, result.score, result.score});
+
+            int checked = 0;
+            for (Move m : root_legal) {
+                if (m == result.best_move) continue;
+                bool sharp = board.gives_check(m) || is_attacking_move(board, m, us, enemy_ksq) || !board.see_ge(m, 0);
+                if (!sharp) continue;
+                if (checked >= 3) break;
+                ++checked;
+
+                Piece mp = board.piece_on(move_from(m));
+                board.make_move(m);
+                move_stack_[0] = m;
+                piece_stack_[0] = mp;
+                Score rs = -negamax(board, probe_d, 1, -result.score - params_.dark_forest_max_cp - 10, -result.score + params_.dark_forest_max_cp + 10, false);
+                board.unmake_move(m);
+                if (stop_.load(std::memory_order_relaxed)) break;
+
+                if (rs >= result.score - params_.dark_forest_max_cp && rs > -SCORE_MATE_IN) {
+                    cands.push_back({m, rs, rs});
+                }
+            }
+
+            if (!stop_.load(std::memory_order_relaxed) && cands.size() > 1) {
+                for (auto& c : cands) {
+                    int p = dark_forest_pressure(board, c.m, c.raw);
+                    if (stop_.load(std::memory_order_relaxed)) break;
+                    c.total = c.raw + p;
+                }
+                if (!stop_.load(std::memory_order_relaxed)) {
+                    auto best_it = std::max_element(cands.begin(), cands.end(),
+                        [](const DFCand& a, const DFCand& b) { return a.total < b.total; });
+                    if (best_it->m != result.best_move && best_it->total > cands[0].total + 4) {
+                        result.best_move = best_it->m;
+                        result.ponder_move = MOVE_NONE;
+                        result.score = best_it->raw;
+                        ++stats_.sharp_tiebreaks;
+                        if (uci_output) {
+                            std::cout << "info string DarkForest override " << move_to_uci(result.best_move)
+                                      << " raw " << best_it->raw << " total " << best_it->total << std::endl;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     return result;
+}
+
+int Searcher::dark_forest_pressure(Board& board, Move cand, Score raw_score) {
+    Color us = board.side_to_move();
+    Color them = ~us;
+    bool is_sac = !is_castle(cand) && !board.see_ge(cand, -30);
+    Piece mp = board.piece_on(move_from(cand));
+
+    board.make_move(cand);
+    move_stack_[0] = cand;
+    piece_stack_[0] = mp;
+    EvalSummary post_ev = evaluate_full(board, params_);
+    int enemy_kd = post_ev.king_danger[them];
+
+    MoveList replies;
+    board.generate_legal(replies, GEN_ALL);
+    if (replies.size() <= 1) {
+        board.unmake_move(cand);
+        return (enemy_kd >= 50 || is_sac) ? 18 : 0;
+    }
+
+    Score opp_best = SCORE_INF;
+    Move opp_best_m = MOVE_NONE;
+    int post_best_kd = 0;
+    Score reply_scores[10]{};
+    int cnt = std::min(replies.size(), 10);
+
+    for (int i = 0; i < cnt; ++i) {
+        Move r = replies.moves[i];
+        Piece rp = board.piece_on(move_from(r));
+        board.make_move(r);
+        move_stack_[1] = r;
+        piece_stack_[1] = rp;
+        Score s = negamax(board, 2, 2, raw_score - 200, raw_score + 250, false);
+        int kd = evaluate_full(board, params_).king_danger[them];
+        board.unmake_move(r);
+        reply_scores[i] = s;
+        if (stop_.load(std::memory_order_relaxed)) {
+            board.unmake_move(cand);
+            return 0;
+        }
+        if (s < opp_best) {
+            opp_best = s;
+            opp_best_m = r;
+            post_best_kd = kd;
+        }
+    }
+    board.unmake_move(cand);
+
+    // Filter trivial recaptures where opponent safely absorbs everything and extinguishes king attack
+    if (opp_best_m != MOVE_NONE && is_capture(opp_best_m) &&
+        move_to(opp_best_m) == move_to(cand) && post_best_kd < 65) {
+        return 0;
+    }
+
+    int safe_replies = 0;
+    for (int i = 0; i < cnt; ++i) {
+        if (reply_scores[i] <= opp_best + 45) ++safe_replies;
+    }
+
+    int bonus = 0;
+    if (safe_replies == 1) bonus += 12;
+    else if (safe_replies == 2) bonus += 6;
+    if (post_best_kd >= 75) bonus += 8;
+    if (enemy_kd >= 90) bonus += 5;
+    if (is_sac && post_best_kd >= 65) bonus += 8;
+    return std::min(bonus, params_.dark_forest_max_cp);
 }
 
 } // namespace openmor
