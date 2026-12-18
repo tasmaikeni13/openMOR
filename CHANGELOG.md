@@ -6,6 +6,24 @@ All iterations are evaluated across **two axes** using `fastchess` + Stockfish 1
 
 ---
 
+## v0.8 — Custom Fine-Tuned `openmor_tal.nnue` (`+228 Elo`, `~3140 Elo` 1-Thread)
+**What changed & why:**
+* **Verified PyTorch-to-C++ Parity & Scale Calibration (`scripts/train_tal_nnue.py`):** Confirmed exact SCReLU `768×2 → 1024 → 1` forward-pass equivalence against `openmor.exe eval` across 13 test boards (`max_abs_err = 0.852 cp`). Calibrated per-dataset WDL temperatures (`@940` for `S1/UHO.pdist`, `@472` for Stockfish 19 depth-7) and added a `5.0x` faster bit-exact vectorized NumPy `BulletFormat` decoder plus base-weight L2 regularization (`2e-4`) and a 40k held-out validation split.
+* **Real Aggressive & Mikhail Tal Dataset:**
+  * `1,500,000` filtered sharp/decisive positions (`91.2%` decisive, `7.2%` endgames retained) streamed from `linrock/bullet-training-data` (`S1/UHO.pdist`).
+  * `25,628` real positions from `800` Mikhail Tal tournament games (`tal_all.pgn`, skipping mid-capture frames) rescored at `depth=7` with Stockfish 19 (`92.6%` decisive, weighted `6×`).
+* **Custom Fine-Tuning (`feanor.nnue → openmor_tal.nnue`):** Trained 3 epochs on `1,653,768` positions (`lr=2e-4`, `wdl-lambda=0.25`, `tal-weight=1.35` vs `0.65` draws), lowering held-out `val_mse` monotonically (`0.009921 → 0.009600 → 0.009526`). Quantized back to `int16` (`|out_w| <= 127`) and verified zero accumulator drift across `3,596` `--test-nnue` checks.
+
+**Results (`openmor_tal.nnue` auto-loaded):**
+* **Bench (depth 8, 6 positions):** `77,124 nodes` in `40 ms` (**`1.93M NPS`**; `21%` smaller tree than `v0.7` base), peaking **`2.27M–2.35M NPS`** on tactical tests.
+* **Head-to-Head `OpenMOR_v08` vs `OpenMOR_v07_base` (`4s+0.04s`, 1t, 40 games):** **`27–9–4` (`78.75%`, `+227.56 ± 125.41 Elo`, `100.00% LOS`)** | `Sound Sacs 22.5%` (incl. `2` Queen sacs) | `Index 34.74` (vs `17.43`).
+* **OpenMOR v0.8 vs Stockfish 19 (`4s+0.04s`, 1 thread):**
+  * vs **SF 3000 (40 games):** **`24–7–9` (`68.75%`, `+136.97 ± 113.58 Elo`, Est. ~3137)** | `Sound Sacs 12.5%` | `Index 18.12`
+  * vs **SF 3150 (40 games):** **`14–13–13` (`51.25%`, `+8.69 ± 100.50 Elo`, Est. ~3159)** | `Sound Sacs 17.5%` (`28.57%` Sac Wins) | `Short Wins 7.5%`
+  * vs **SF 3190 (24 games):** **`6–7–11` (`39.58%`, `-73.46 ± 101.13 Elo`, Est. ~3117)** | `Sound Sacs 20.83%` (`Early Sacs 8.33%`) | `Index 27.91`
+
+---
+
 ## v0.7 — Root NNUE Slot Locking, Lazy King-Danger Guards & Task-Vector Evaluation
 **What changed & why:**
 * **Eliminated Mid-Search Accumulator Thrashing (`src/search.hpp`, `src/search.cpp`):** Locked `search_slot_` once at `think()` start instead of calling `select_slot()` per capture/ply, keeping L2 cache residency and 100% incremental NNUE accumulator updates across interior nodes and qsearch.
