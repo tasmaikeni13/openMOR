@@ -54,6 +54,7 @@ private:
     const NnueBank* nnue_bank_ = nullptr;
     NnueEvaluator nnue_{};
     TalParams params_{};
+    int search_slot_ = 0;
 
     std::atomic<bool> stop_{false};
     std::chrono::steady_clock::time_point start_time_;

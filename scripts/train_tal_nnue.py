@@ -90,7 +90,7 @@ def cmd_task_vector(alpha: float, out_path: Path) -> None:
 
 def filter_aggressive_chunk(records: np.ndarray, keep_draw_frac: float = 0.08) -> np.ndarray:
     """Keep decisive, imbalanced, queen-present, sharp middlegame positions."""
-    occ = records["occ"]
+    occ = np.ascontiguousarray(records["occ"])
     # Fast popcount in uint64 via view as uint8 LUT
     pop_lut = np.array([bin(i).count("1") for i in range(256)], dtype=np.uint8)
     piece_counts = pop_lut[occ.view(np.uint8).reshape(-1, 8)].sum(axis=1)

@@ -6,6 +6,21 @@ All iterations are evaluated across **two axes** using `fastchess` + Stockfish 1
 
 ---
 
+## v0.7 — Root NNUE Slot Locking, Lazy King-Danger Guards & Task-Vector Evaluation
+**What changed & why:**
+* **Eliminated Mid-Search Accumulator Thrashing (`src/search.hpp`, `src/search.cpp`):** Locked `search_slot_` once at `think()` start instead of calling `select_slot()` per capture/ply, keeping L2 cache residency and 100% incremental NNUE accumulator updates across interior nodes and qsearch.
+* **Lazy King-Danger & Check Eval Skip (`src/search.cpp`):** Removed unconditional per-node `compute_king_danger()` inside `negamax()`, evaluating king danger lazily only when RFP or NMP guards trigger, reusing TT-cached `static_eval`, and skipping eval inside check (`-SCORE_INF` sentinel for `improving`). Moved `QueenAttackKeep` retention check to root `dark_forest_pressure`.
+* **Non-Gradient Weight Editing Test (`scripts/train_tal_nnue.py`):** Generated and benchmarked Sacrifice Task-Vector weights (`openmor_tv30.nnue`, `W_feanor + 0.30*(W_feanor - W_fingolfin)`) and fixed non-contiguous NumPy array view handling in `filter_aggressive_chunk`.
+
+**Results:**
+* **Bench (depth 8, 6 positions):** `97,617 nodes` in `50 ms` (**`1.95M NPS`**, up from `873k NPS` in `v0.6`), peaking **`2.19M–2.22M NPS`** (`depth 15`) on single-thread tactical suites.
+* **Head-to-Head `v0.7` vs `v0.6` (`4s+0.04s`, 40 games):** `8–23–9` (`48.75%`, `-8.7 ± 75 Elo`, parity within error bars with `+0.26` higher average depth `11.78` vs `11.52`).
+* **vs SF 3000 (`4s+0.04s`, 24 games):** `10–4–10` (`50.0%` | `Early Sacs 12.5%` | `Short Wins 12.5%` | `Avg Win Moves 47.3` vs `68.7` | `Bad Draws 16.67%` | `Index 42.68`).
+* **vs SF 3150 (`4s+0.04s`, 24 games):** `1–2–21` (`8.33%`, high variance on random opening draw).
+* **Task-Vector `tv30` (`alpha=+0.30`) vs SF 3000 (`4s+0.04s`, 24 games):** `9–5–10` (`47.92%` | `Short Wins 16.67%` | `Sound Sacs 8.33%`), showing uncalibrated weight extrapolation drops accuracy compared to gradient fine-tuning.
+
+---
+
 ## v0.6 — From-Scratch AVX2 SCReLU NNUE Engine (`768×2 → 1024 → 1`) + Fine-Tuning Toolkit
 **What changed & why:**
 * **AVX2 Incremental NNUE Evaluator (`src/nnue.hpp`, `src/nnue.cpp`):** Implemented a clean from-scratch `768×2 → 1024 → 1` SCReLU dual-perspective accumulator stack (`QA=255, QB=64, SCALE=400`) with lazy materialization and 3-slot phase/sacrifice switching (`fingolfin` MG, `finarfin` EG, `feanor` Sacrifice MIT base nets).

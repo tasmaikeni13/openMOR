@@ -79,19 +79,9 @@ void Searcher::undo_null_move(Board& board) {
 EvalSummary Searcher::eval_node(const Board& board) {
     if (use_nnue()) {
         EvalSummary es;
-        int slot = nnue_bank_->select_slot(board, params_.tal_mode);
-        es.score = nnue_.evaluate(board, *nnue_bank_, slot);
+        es.score = nnue_.evaluate(board, *nnue_bank_, search_slot_);
         es.phase = board.phase_256();
         compute_king_danger(board, es.king_danger);
-        if (params_.tal_mode && params_.queen_attack_keep > 0 &&
-            board.pieces(WHITE, QUEEN) && board.pieces(BLACK, QUEEN) && es.phase > 40) {
-            int lead = es.king_danger[BLACK] - es.king_danger[WHITE];
-            int bonus = 0;
-            if (lead >= 35) bonus = params_.queen_attack_keep / 2;
-            else if (lead <= -35) bonus = -params_.queen_attack_keep / 2;
-            if (board.side_to_move() == BLACK) bonus = -bonus;
-            es.score += bonus;
-        }
         return es;
     }
     return evaluate_full(board, params_);
@@ -99,8 +89,7 @@ EvalSummary Searcher::eval_node(const Board& board) {
 
 Score Searcher::eval_score(const Board& board) {
     if (use_nnue()) {
-        int slot = nnue_bank_->select_slot(board, params_.tal_mode);
-        return nnue_.evaluate(board, *nnue_bank_, slot);
+        return nnue_.evaluate(board, *nnue_bank_, search_slot_);
     }
     return evaluate(board, params_);
 }
@@ -346,15 +335,48 @@ Score Searcher::negamax(Board& board, int depth, int ply, Score alpha, Score bet
         }
     }
 
-    EvalSummary ev = eval_node(board);
-    eval_stack_[ply] = ev;
-    Score static_eval = (tt_hit && tte->static_eval != 0) ? Score(tte->static_eval) : ev.score;
-    bool improving = (!in_chk && ply >= 2 && eval_stack_[ply].score > eval_stack_[ply - 2].score);
+    Score static_eval = 0;
+    int our_danger = 0;
+    bool kd_ready = false;
+    auto get_our_danger = [&]() -> int {
+        if (!kd_ready) {
+            int kd[2]{0, 0};
+            compute_king_danger(board, kd);
+            our_danger = kd[board.side_to_move()];
+            kd_ready = true;
+        }
+        return our_danger;
+    };
+
+    if (in_chk) {
+        eval_stack_[ply] = EvalSummary{};
+        eval_stack_[ply].score = -SCORE_INF;
+        static_eval = -SCORE_INF;
+    } else if (use_nnue()) {
+        static_eval = (tt_hit && tte->static_eval != 0) ? Score(tte->static_eval) : eval_score(board);
+        eval_stack_[ply].score = static_eval;
+    } else {
+        EvalSummary ev = evaluate_full(board, params_);
+        eval_stack_[ply] = ev;
+        static_eval = (tt_hit && tte->static_eval != 0) ? Score(tte->static_eval) : ev.score;
+        our_danger = ev.king_danger[board.side_to_move()];
+        kd_ready = true;
+    }
+
+    bool improving = false;
+    if (!in_chk) {
+        if (ply >= 2 && eval_stack_[ply - 2].score != -SCORE_INF) {
+            improving = eval_stack_[ply].score > eval_stack_[ply - 2].score;
+        } else if (ply >= 4 && eval_stack_[ply - 4].score != -SCORE_INF) {
+            improving = eval_stack_[ply].score > eval_stack_[ply - 4].score;
+        } else {
+            improving = true;
+        }
+    }
 
     Color us = board.side_to_move();
     Color them = ~us;
     Square enemy_ksq = board.king_sq(them);
-    int our_danger = ev.king_danger[us];
 
     if (excluded == MOVE_NONE) {
         // Razoring
@@ -364,15 +386,17 @@ Score Searcher::negamax(Board& board, int depth, int ply, Score alpha, Score bet
         }
 
         // Reverse Futility Pruning
-        if (!pv_node && !in_chk && depth <= 7 && our_danger < 75 &&
-            static_eval - (85 - 20 * int(improving)) * depth >= beta && std::abs(beta) < SCORE_MATE_IN) {
+        if (!pv_node && !in_chk && depth <= 7 &&
+            static_eval - (85 - 20 * int(improving)) * depth >= beta && std::abs(beta) < SCORE_MATE_IN &&
+            get_our_danger() < 75) {
             return static_eval;
         }
 
         // Null Move Pruning
         if (!pv_node && !in_chk && depth >= 3 && static_eval >= beta &&
-            our_danger < 85 && board.has_non_pawn_material(us) &&
-            (ply == 0 || move_stack_[ply - 1] != MOVE_NONE)) {
+            board.has_non_pawn_material(us) &&
+            (ply == 0 || move_stack_[ply - 1] != MOVE_NONE) &&
+            get_our_danger() < 85) {
             int R = 3 + depth / 4 + std::min(2, (static_eval - beta) / 200);
             do_null_move(board, ply);
             Score null_score = -negamax(board, depth - R, ply + 1, -beta, -beta + 1, !cutnode);
@@ -639,7 +663,7 @@ Score Searcher::negamax(Board& board, int depth, int ply, Score alpha, Score bet
         Bound b = (best_score >= beta)     ? BOUND_LOWER
                 : (best_score > orig_alpha) ? BOUND_EXACT
                                             : BOUND_UPPER;
-        tt_.store(board.key(), best_move, best_score, static_eval, depth, b, ply);
+        tt_.store(board.key(), best_move, best_score, in_chk ? Score(0) : static_eval, depth, b, ply);
     }
     return best_score;
 }
@@ -678,7 +702,8 @@ SearchResult Searcher::think(Board& board, const SearchLimits& limits, bool uci_
     result.best_move = root_legal.moves[0];
 
     if (use_nnue()) {
-        nnue_.reset(board, *nnue_bank_, nnue_bank_->select_slot(board, params_.tal_mode));
+        search_slot_ = nnue_bank_->select_slot(board, params_.tal_mode);
+        nnue_.reset(board, *nnue_bank_, search_slot_);
     }
 
     Score prev_score = 0;
@@ -884,6 +909,10 @@ int Searcher::dark_forest_pressure(Board& board, Move cand, Score raw_score) {
     }
 
     int bonus = 0;
+    if (params_.queen_attack_keep > 0 && board.pieces(WHITE, QUEEN) && board.pieces(BLACK, QUEEN) &&
+        enemy_kd - post_ev.king_danger[us] >= 35) {
+        bonus += params_.queen_attack_keep / 2;
+    }
     if (safe_replies == 1) bonus += 12;
     else if (safe_replies == 2) bonus += 6;
     if (post_best_kd >= 75) bonus += 8;
