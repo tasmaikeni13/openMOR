@@ -189,13 +189,9 @@ Score Searcher::qsearch(Board& board, int ply, int qply, Score alpha, Score beta
     MoveList list;
     board.generate_pseudo_legal(list, in_chk ? GEN_ALL : GEN_CAPTURES);
 
-    // Checks on qply == 0 catch sharp tactical combinations & king hunts
+    // Fast direct + discovered quiet checks on qply == 0 catch sharp tactical combinations & king hunts
     if (!in_chk && qply == 0) {
-        MoveList quiets;
-        board.generate_pseudo_legal(quiets, GEN_QUIETS);
-        for (Move m : quiets) {
-            if (board.gives_check(m)) list.push(m);
-        }
+        board.generate_quiet_checks(list);
     }
 
     int scores[MAX_MOVES];
@@ -335,14 +331,28 @@ Score Searcher::negamax(Board& board, int depth, int ply, Score alpha, Score bet
             }
         }
 
-        // ProbCut: deep capture/promotion exceeding beta + margin reliably cuts off
+        // ProbCut: deep winning capture/promotion exceeding beta + margin reliably cuts off
         if (!pv_node && !in_chk && depth >= 5 && std::abs(beta) < SCORE_MATE_IN) {
             Score pc_beta = beta + 180;
             int pc_depth = depth - 4;
+            int min_see = std::max(1, pc_beta - static_eval);
             MoveList pc_caps;
             board.generate_pseudo_legal(pc_caps, GEN_CAPTURES);
-            for (Move cm : pc_caps) {
-                if (!board.is_legal(cm) || !board.see_ge(cm, pc_beta - static_eval)) continue;
+            int pc_scores[MAX_MOVES];
+            for (int pi = 0; pi < pc_caps.size(); ++pi) {
+                pc_scores[pi] = mvv_lva(board, pc_caps.moves[pi]);
+            }
+            int tried = 0;
+            for (int pi = 0; pi < pc_caps.size() && tried < 6; ++pi) {
+                int best_pi = pi;
+                for (int pj = pi + 1; pj < pc_caps.size(); ++pj) {
+                    if (pc_scores[pj] > pc_scores[best_pi]) best_pi = pj;
+                }
+                std::swap(pc_caps.moves[pi], pc_caps.moves[best_pi]);
+                std::swap(pc_scores[pi], pc_scores[best_pi]);
+                Move cm = pc_caps.moves[pi];
+                if (!board.is_legal(cm) || !board.see_ge(cm, min_see)) continue;
+                ++tried;
                 Piece mp = board.piece_on(move_from(cm));
                 board.make_move(cm);
                 move_stack_[ply] = cm;
@@ -445,7 +455,7 @@ Score Searcher::negamax(Board& board, int depth, int ply, Score alpha, Score bet
             excluded_stack_[ply] = MOVE_NONE;
             if (stop_.load(std::memory_order_relaxed)) return alpha;
             if (sing_score < sing_beta) {
-                ext = 1;
+                ext = (!pv_node && sing_score < sing_beta - 55 && ply < depth * 2) ? 2 : 1;
             } else if (sing_beta >= beta) {
                 return sing_beta; // Multi-cut
             }
@@ -473,6 +483,11 @@ Score Searcher::negamax(Board& board, int depth, int ply, Score alpha, Score bet
                 if (gives_chk) R -= 1;
                 if (cutnode) R += 1;
                 if (!improving) R += 1;
+                int hist_val = int(history_[us][move_from(m)][move_to(m)]) +
+                               (ply > 0 && piece_stack_[ply - 1] != NO_PIECE && move_stack_[ply - 1] != MOVE_NONE
+                                    ? int(cont_history_[cont_idx(piece_stack_[ply - 1], move_to(move_stack_[ply - 1]), moved_p, move_to(m))])
+                                    : 0);
+                R -= std::clamp(hist_val / 4096, -2, 2);
                 R = std::clamp(R, 0, std::max(0, new_depth - 1));
             }
 

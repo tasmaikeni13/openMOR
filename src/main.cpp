@@ -68,7 +68,7 @@ void run_bench(TranspositionTable& tt, Searcher& searcher) {
 }
 
 void print_uci_options(const TalParams& p) {
-    std::cout << "id name OpenMOR 0.3\n"
+    std::cout << "id name OpenMOR 0.4\n"
               << "id author OpenMOR Contributors\n"
               << "option name Hash type spin default 64 min 1 max 2048\n"
               << "option name Threads type spin default 1 min 1 max 1\n"

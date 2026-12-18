@@ -81,6 +81,7 @@ public:
 
     void generate_pseudo_legal(MoveList& list, GenType type = GEN_ALL) const;
     void generate_legal(MoveList& list, GenType type = GEN_ALL) const;
+    void generate_quiet_checks(MoveList& list) const;
     bool is_pseudo_legal(Move m) const;
     bool is_legal(Move m) const;
 

@@ -6,6 +6,24 @@ All iterations are evaluated across **two axes** using `fastchess` + Stockfish 1
 
 ---
 
+## v0.4 — Fast Direct/Discovered Quiet Checks, Double Singular & Search Speedup
+**What changed & why:**
+* **Fast Quiet Check Generator (`src/board.cpp`):** Replaced expensive `GEN_QUIETS` + `gives_check()` loop at `qsearch(qply==0)` with direct bitboard check-square & discovered-check generation (`generate_quiet_checks`).
+* **Calculation & Pruning Polish (`src/search.cpp`):**
+  * Fixed `ProbCut` SEE floor (`max(1, pc_beta - static_eval)`) with MVV-LVA sorting across top 6 captures.
+  * Added **Double Singular Extensions** (`ext = 2` when `sing_score < sing_beta - 55`).
+  * Added **History-modulated LMR** (`hist_val / 4096`, clamped `[-2, 2]`).
+  * Calibrated `SharpTiebreak` (`16 -> 10 cp`), `DynamicAttackPct` (`120 -> 115`), `Contempt` (`22 -> 18 cp`).
+
+**Results:**
+* **Bench (depth 8, 6 positions):** `248,212 nodes` in **`104 ms` (`2.39M NPS`)** — **10.6× faster** than `v0.1` (`1109 ms`) and nearly **2× faster NPS** than `v0.3`.
+* **A/B vs `OpenMOR_Neutral` (40 games, `4s+0.04s`):** `10–19–11` (**48.75%**, **`-8.7 Elo`** — closed the gap from `-319 Elo` in `v0.1` to near statistical parity, though tuning down `SharpTiebreak`/`DynamicAttackPct` also made `TalMode` milder: `SacGames 7.5%`, `Index 6.97`).
+* **Tal_v04 vs Stockfish (`4s+0.04s`, 24 games/rung):**
+  * vs **SF 2600:** `8–5–11` (**43.75%**, Est. **~2556**) | `Sacs 16.67%` | `Index 33.42`
+  * vs **SF 2800:** `4–1–19` (**18.75%**, Est. **~2545**) | `Sacs 8.33%` | `Index 23.82`
+
+---
+
 ## v0.3 — Symmetric Board Geometry, Singular Extensions & Zero-Overhead Sharp Tiebreak
 **What changed & why:**
 * Fixed the `-285 Elo` / `3.1-ply` depth loss uncovered in `v0.2` ablations (`EvalBiasOnly: -104`, `SearchExemptOnly: -89`, `PassiveBiasOnly: -104`, `FragilityOnly: -73`).

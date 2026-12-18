@@ -418,6 +418,94 @@ void Board::generate_pseudo_legal(MoveList& list, GenType type) const {
     }
 }
 
+void Board::generate_quiet_checks(MoveList& list) const {
+    Color us = side_;
+    Color them = ~us;
+    Square ksq = king_sq(them);
+    Bitboard empty = ~occ_[2];
+
+    // Direct pawn checks (non-promoting)
+    Bitboard promo_rank_dest = (us == WHITE) ? RANK_8 : RANK_1;
+    Bitboard p_chk_sq = PAWN_ATTACKS[them][ksq] & empty & ~promo_rank_dest;
+    Bitboard our_pawns = pieces(us, PAWN);
+    int push = (us == WHITE) ? 8 : -8;
+
+    Bitboard single_from = (us == WHITE ? shift<-8>(p_chk_sq) : shift<8>(p_chk_sq)) & our_pawns;
+    Bitboard sf = single_from;
+    while (sf) {
+        Square from = pop_lsb(sf);
+        list.push(openmor::make_move(from, Square(from + push), MF_QUIET));
+    }
+
+    Bitboard rank3 = (us == WHITE) ? RANK_3 : RANK_6;
+    Bitboard dbl_mid = (us == WHITE ? shift<-8>(p_chk_sq) : shift<8>(p_chk_sq)) & empty & rank3;
+    Bitboard dbl_from = (us == WHITE ? shift<-8>(dbl_mid) : shift<8>(dbl_mid)) & our_pawns;
+    while (dbl_from) {
+        Square from = pop_lsb(dbl_from);
+        list.push(openmor::make_move(from, Square(from + 2 * push), MF_DOUBLE_PAWN));
+    }
+
+    // Direct piece check target squares
+    Bitboard n_targets = KNIGHT_ATTACKS[ksq] & empty;
+    Bitboard b_targets = bishop_attacks(ksq, occ_[2]) & empty;
+    Bitboard r_targets = rook_attacks(ksq, occ_[2]) & empty;
+    Bitboard q_targets = b_targets | r_targets;
+
+    Bitboard knights = pieces(us, KNIGHT);
+    while (knights) {
+        Square from = pop_lsb(knights);
+        Bitboard att = KNIGHT_ATTACKS[from] & n_targets;
+        while (att) list.push(openmor::make_move(from, pop_lsb(att), MF_QUIET));
+    }
+    Bitboard bishops = pieces(us, BISHOP);
+    while (bishops) {
+        Square from = pop_lsb(bishops);
+        Bitboard att = bishop_attacks(from, occ_[2]) & b_targets;
+        while (att) list.push(openmor::make_move(from, pop_lsb(att), MF_QUIET));
+    }
+    Bitboard rooks = pieces(us, ROOK);
+    while (rooks) {
+        Square from = pop_lsb(rooks);
+        Bitboard att = rook_attacks(from, occ_[2]) & r_targets;
+        while (att) list.push(openmor::make_move(from, pop_lsb(att), MF_QUIET));
+    }
+    Bitboard queens = pieces(us, QUEEN);
+    while (queens) {
+        Square from = pop_lsb(queens);
+        Bitboard att = queen_attacks(from, occ_[2]) & q_targets;
+        while (att) list.push(openmor::make_move(from, pop_lsb(att), MF_QUIET));
+    }
+
+    // Discovered checks (quiet moves moving off LINE_BB[ksq][from], excluding direct check squares already pushed)
+    Bitboard dc = history_.back().blockers[them] & occ_[us];
+    while (dc) {
+        Square from = pop_lsb(dc);
+        PieceType pt = piece_type(mailbox_[from]);
+        if (pt == KING) {
+            Bitboard att = KING_ATTACKS[from] & empty & ~LINE_BB[ksq][from];
+            while (att) list.push(openmor::make_move(from, pop_lsb(att), MF_QUIET));
+        } else if (pt == PAWN) {
+            if (file_of(from) != file_of(ksq)) {
+                Square to1 = Square(from + push);
+                if ((sq_bb(to1) & empty & ~promo_rank_dest) && !(sq_bb(to1) & p_chk_sq)) {
+                    list.push(openmor::make_move(from, to1, MF_QUIET));
+                    int start_r = (us == WHITE) ? 1 : 6;
+                    if (rank_of(from) == start_r) {
+                        Square to2 = Square(from + 2 * push);
+                        if ((sq_bb(to2) & empty) && !(sq_bb(to2) & p_chk_sq)) {
+                            list.push(openmor::make_move(from, to2, MF_DOUBLE_PAWN));
+                        }
+                    }
+                }
+            }
+        } else {
+            Bitboard direct = (pt == KNIGHT) ? n_targets : (pt == BISHOP) ? b_targets : (pt == ROOK) ? r_targets : q_targets;
+            Bitboard att = piece_attacks(pt, from, occ_[2]) & empty & ~LINE_BB[ksq][from] & ~direct;
+            while (att) list.push(openmor::make_move(from, pop_lsb(att), MF_QUIET));
+        }
+    }
+}
+
 bool Board::is_legal(Move m) const {
     Color us = side_;
     Color them = ~us;
