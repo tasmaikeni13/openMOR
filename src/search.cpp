@@ -846,7 +846,7 @@ SearchResult Searcher::think(Board& board, const SearchLimits& limits, bool uci_
         }
     }
 
-    // Dark Forest v3: run ONCE on Thread 0 final completed depth when sharp candidates sit close to best_move (single-PV play)
+    // Dark Forest: run ONCE on Thread 0 final completed depth when sharp candidates sit close to best_move (single-PV play)
     if (thread_id_ == 0 && pv_count == 1 && params_.tal_mode && params_.dark_forest_max_cp > 0 &&
         result.depth >= 6 && std::abs(result.score) < 260 &&
         root_legal.size() > 1 && !stop_.load(std::memory_order_relaxed)) {

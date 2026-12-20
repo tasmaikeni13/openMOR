@@ -107,7 +107,7 @@ def main() -> int:
     parser.add_argument("--tc", default="5+0.05")
     parser.add_argument("--concurrency", type=int, default=8)
     parser.add_argument("--book", type=Path, default=DEFAULT_BOOK)
-    parser.add_argument("--tag", default="v0_1")
+    parser.add_argument("--tag", default="openmor")
     args = parser.parse_args()
 
     if args.mode == "ab":

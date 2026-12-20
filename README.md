@@ -2,7 +2,7 @@
 
 OpenMOR (*Open Magician of Riga*) is a C++20 UCI chess engine built from scratch to play attacking, sacrificial chess modeled on Mikhail Tal's style while staying strong enough to outcalculate any human Grandmaster.
 
-Most "aggressive" engine personalities just add a static king-safety bonus to a conservative search, or turn off pruning globally and bleed hundreds of Elo. OpenMOR combines a custom-tuned AVX2 SCReLU NNUE with symmetric king-danger search guards, root tie-breaking (`Dark Forest v3`), and lockless multi-threaded Lazy SMP.
+Most "aggressive" engine personalities just add a static king-safety bonus to a conservative search, or turn off pruning globally and bleed hundreds of Elo. OpenMOR combines a custom-tuned AVX2 SCReLU NNUE with symmetric king-danger search guards, root tie-breaking (`Dark Forest`), and lockless multi-threaded Lazy SMP.
 
 At `4s + 0.04s` against Stockfish 19 (`UCI_LimitStrength`), OpenMOR scores **51.25% (`14–13–13`) against `SF 3150`** on a single thread and **55.00% (`14–16–10`, `+34.86 Elo`) against `SF 3190`** on 4 threads while keeping **20.0% sound sacrifices** (`35.71%` sac win rate).
 
@@ -44,9 +44,9 @@ Building OpenMOR required throwing out several intuition-driven ideas that faile
    - Bitboard move generator (`BMI2 _pext_u64` with magic bitboard fallback), SEE capture pruning, direct/discovered `generate_quiet_checks()` in `qsearch`, ProbCut, Singular and Double Singular extensions, narrow-evasion check extensions (`<= 2` legal replies), IIR, and history-modulated LMR.
    - Lightweight bitboard `compute_king_danger` runs lazily only when NMP/RFP safety guards fire, keeping the attacker from blindly pruning away counterplay against its own king.
 
-3. **Symmetric Tal Pressure & `Dark Forest v3`:**
+3. **Symmetric Tal Pressure & `Dark Forest`:**
    - Draw-avoidance `Contempt` (`34 cp`), symmetric `QueenAttackKeep` retention when leading in king danger (`>= 30`), and zero-overhead root `SharpTiebreak` (`22 cp`).
-   - On the final completed root depth (`>= 6`, `|score| < 260 cp`), **Dark Forest v3** runs shallow follow-up probes on up to 3 close sharp moves (`<= 34 cp`), filtering out trivial recaptures and rewarding sacrifices that leave the defender with only `1–2` safe replies and sustained king danger.
+   - On the final completed root depth (`>= 6`, `|score| < 260 cp`), **Dark Forest** runs shallow follow-up probes on up to 3 close sharp moves (`<= 34 cp`), filtering out trivial recaptures and rewarding sacrifices that leave the defender with only `1–2` safe replies and sustained king danger.
 
 4. **Lockless Lazy SMP (`Threads 1..16`):**
    - 16-byte transposition table entries packed into two relaxed `uint64_t` atomics using Hyatt XOR verification (`(key_xor ^ raw_data) == key`), preventing torn multi-thread reads without locks.

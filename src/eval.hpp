@@ -15,7 +15,7 @@ struct TalParams {
     int queen_attack_keep   = 32;  // Symmetric bonus to attacker when both queens are on & king_danger lead >= 30
     int contempt_cp         = 34;  // Draw-avoidance contempt (applied strictly on draw nodes)
 
-    // Root tactical tiebreak + Dark Forest v3 (only probes top 2-3 close moves at deep root)
+    // Root tactical tiebreak + Dark Forest (only probes top 2-3 close moves at deep root)
     int sharp_tiebreak_cp   = 22;
     int dark_forest_max_cp  = 34;
     int multipv             = 1;   // Number of root PV lines for analysis mode (1..5)
