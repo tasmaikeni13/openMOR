@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>OpenMOR — Study &amp; Analysis Board</title>
 <style>
+  /* Theme design tokens: dark study palette, classic wood board colors, and highlight overlays */
   :root {
     --bg: #161512;
     --panel: #262421;
@@ -23,6 +24,7 @@
     --orange-tick: #d87a24;
   }
 
+  /* Disable text selection globally so rapid clicks and drags never highlight board labels */
   * { box-sizing: border-box; user-select: none; }
   html, body {
     margin: 0; padding: 0; height: 100%; width: 100%;
@@ -31,12 +33,13 @@
     overflow: hidden;
   }
 
+  /* Centered 3-column horizontal shell: square board | eval bar | right analysis/move panel */
   .app {
     display: flex; align-items: center; justify-content: center;
     gap: 10px; height: 100vh; width: 100vw; padding: 12px 16px;
   }
 
-  /* Left board column */
+  /* Left board column: reserves 390px horizontally for eval bar, gaps, padding, and side panel */
   .board-wrap {
     position: relative;
     width: min(calc(100vh - 24px), calc(100vw - 390px));
@@ -48,6 +51,7 @@
     flex-shrink: 0;
   }
 
+  /* 8x8 equal-cell grid; child square DOM order flips with `state.flipped` */
   .board-grid {
     display: grid;
     grid-template-columns: repeat(8, 1fr);
@@ -55,11 +59,14 @@
     width: 100%; height: 100%;
   }
 
+  /* Square cell and stacking order inside the board:
+     z-index 1: check glow | 2: coords & piece SVG | 4: legal dots/rings | 5: SVG arrows | 20: promotion UI */
   .sq {
     position: relative; width: 100%; height: 100%;
     display: flex; align-items: center; justify-content: center;
     cursor: pointer;
   }
+  /* Text `color` is intentionally inverted to the opposite square tone for edge coordinate contrast */
   .sq.light { background: var(--light-sq); color: var(--dark-sq); }
   .sq.dark  { background: var(--dark-sq); color: var(--light-sq); }
   .sq.last::after {
@@ -70,12 +77,14 @@
     content: ""; position: absolute; inset: 0;
     background: var(--select-sq); pointer-events: none;
   }
+  /* Radial red halo behind the king currently in check */
   .sq.in-check::before {
     content: ""; position: absolute; inset: 0;
     background: radial-gradient(ellipse at center, rgba(255, 0, 0, 0.9) 0%, rgba(231, 0, 0, 0.65) 35%, rgba(169, 0, 0, 0) 75%);
     pointer-events: none; z-index: 1;
   }
 
+  /* Rank labels sit inside the right edge; file labels sit inside the bottom edge */
   .coord-rank {
     position: absolute; top: 3px; right: 4px;
     font-size: 11px; font-weight: 700; line-height: 1;
@@ -87,11 +96,13 @@
     pointer-events: none; z-index: 2; opacity: 0.88;
   }
 
+  /* pointer-events: none keeps hit-testing attached to the parent square */
   .piece-img {
     width: 92%; height: 92%; object-fit: contain;
     position: relative; z-index: 2; pointer-events: none;
   }
 
+  /* Legal destination overlays: centered dot for quiet moves, corner ring for captures */
   .legal-dot {
     position: absolute; width: 26%; height: 26%;
     border-radius: 50%; background: rgba(20, 85, 30, 0.42);
@@ -102,18 +113,19 @@
     background: radial-gradient(transparent 0%, transparent 78%, rgba(20, 85, 30, 0.45) 80%);
   }
 
+  /* Full-board transparent SVG layer for engine PV arrows and right-click user annotations */
   svg.arrows {
     position: absolute; inset: 0; width: 100%; height: 100%;
     pointer-events: none; z-index: 5;
   }
 
-  /* Drag ghost */
+  /* Drag ghost: fixed-position floating piece centered on cursor via translate(-50%, -50%) */
   #drag-ghost {
     position: fixed; pointer-events: none; z-index: 9999;
     transform: translate(-50%, -50%); display: none;
   }
 
-  /* Middle eval bar */
+  /* Middle eval bar: dark background represents Black; white fill height encodes White win chance */
   .eval-bar {
     position: relative;
     width: 18px;
@@ -125,6 +137,7 @@
     flex-shrink: 0;
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
   }
+  /* White's fill normally anchors to bottom: 0; when flipped it anchors to top: 0 */
   .eval-fill {
     position: absolute; left: 0; right: 0; bottom: 0;
     height: 50%;
@@ -132,6 +145,7 @@
     transition: height 0.28s ease;
   }
   .eval-bar.flipped .eval-fill { top: 0; bottom: auto; }
+  /* Subtle eighth-height reference ticks and orange 50% equal-position divider */
   .eval-tick {
     position: absolute; left: 0; right: 0; height: 1px;
     background: rgba(120, 120, 120, 0.35); pointer-events: none; z-index: 2;
@@ -142,7 +156,7 @@
     pointer-events: none; z-index: 3;
   }
 
-  /* Right panel */
+  /* Right panel: vertical stack for engine header, PV lines, status ribbon, move list, and nav bar */
   .side-panel {
     display: flex; flex-direction: column;
     flex: 1; min-width: 340px; max-width: 450px;
@@ -162,7 +176,7 @@
     min-height: 54px;
   }
 
-  /* Toggle switch */
+  /* Engine analysis toggle switch */
   .switch {
     position: relative; width: 42px; height: 24px;
     border-radius: 14px; background: #4a4743; cursor: pointer;
@@ -178,6 +192,7 @@
   }
   .switch.on .switch-knob { transform: translateX(18px); }
 
+  /* tabular-nums keeps numeric columns from jittering horizontally as search metrics update */
   .score-box {
     font-size: 23px; font-weight: 700; color: var(--text-bright);
     font-variant-numeric: tabular-nums; min-width: 56px;
@@ -217,7 +232,7 @@
   }
   .icon-btn:hover, .icon-btn.active { color: var(--text-bright); background: rgba(255,255,255,0.08); }
 
-  /* PV lines */
+  /* PV panel: scrollable compact rows for MultiPV engine lines */
   .pv-list {
     background: var(--panel-pv);
     border-bottom: 1px solid var(--border);
@@ -237,7 +252,7 @@
   .pv-tok { cursor: pointer; padding: 0 2px; border-radius: 2px; }
   .pv-tok:hover { background: rgba(255,255,255,0.12); color: #fff; }
 
-  /* Status ribbon (Play vs OpenMOR / mate / draw) */
+  /* Status ribbon (Play vs OpenMOR / game over / thinking), hidden until `.show` is toggled */
   .status-bar {
     display: none; padding: 5px 10px; font-size: 12.5px;
     background: #2f2a22; color: #f0c975; border-bottom: 1px solid var(--border);
@@ -245,7 +260,7 @@
   }
   .status-bar.show { display: flex; }
 
-  /* Move list table */
+  /* Move list table: 3-column CSS Grid (move number | White ply | Black ply) */
   .moves-scroll {
     flex: 1; overflow-y: auto; background: var(--panel);
   }
@@ -271,7 +286,7 @@
   .mv-eval { font-size: 12px; opacity: 0.85; font-weight: 500; }
   .mv-cell.active .mv-eval { color: #fff; opacity: 0.95; }
 
-  /* Bottom navigation bar */
+  /* Bottom navigation and mode-action bar */
   .nav-bar {
     display: flex; align-items: center; justify-content: space-between;
     padding: 4px 8px; background: var(--panel-head);
@@ -286,7 +301,7 @@
   .nav-btn:hover { color: #fff; background: rgba(255,255,255,0.08); }
   .nav-btn.active { color: #fff; background: var(--green); }
 
-  /* Settings popover & modals */
+  /* Floating settings popover anchored beneath the gear icon inside `.side-panel` */
   .popover {
     position: absolute; top: 54px; right: 8px; width: 290px;
     background: #2f2d29; border: 1px solid #4b4742; border-radius: 4px;
@@ -304,6 +319,7 @@
     border-radius: 3px; padding: 3px 6px; font-size: 12.5px;
   }
 
+  /* Full-viewport modal dialog used for PGN/FEN import and random Tal games */
   .modal-backdrop {
     position: fixed; inset: 0; background: rgba(0,0,0,0.65);
     display: none; align-items: center; justify-content: center; z-index: 100;
@@ -331,7 +347,7 @@
   .btn.primary { background: var(--blue-active); border-color: var(--blue-active); color: #fff; }
   .btn.tal { background: var(--green); border-color: var(--green); color: #fff; }
 
-  /* Promotion chooser */
+  /* Promotion chooser overlay centered over the board while awaiting Q/R/B/N selection */
   .promo-overlay {
     position: absolute; inset: 0; background: rgba(0,0,0,0.55);
     display: none; align-items: center; justify-content: center; z-index: 20;
@@ -351,16 +367,17 @@
 </head>
 <body>
 <div class="app">
-  <!-- Square Chessboard -->
+  <!-- Square Chessboard: fixed 800x800 SVG coordinate space aligns 100 units per square -->
   <div class="board-wrap" id="board-wrap">
     <div class="board-grid" id="board-grid"></div>
     <svg class="arrows" id="arrow-layer" viewBox="0 0 800 800"></svg>
+    <!-- Populated dynamically with Q/R/B/N choices when a pawn reaches the last rank -->
     <div class="promo-overlay" id="promo-overlay">
       <div class="promo-box" id="promo-box"></div>
     </div>
   </div>
 
-  <!-- Vertical Eval Bar -->
+  <!-- Vertical Eval Bar: eighth-height guide ticks plus an orange midpoint marker -->
   <div class="eval-bar" id="eval-bar" title="Evaluation (White advantage rises)">
     <div class="eval-fill" id="eval-fill"></div>
     <div class="eval-tick" style="top:12.5%"></div>
@@ -374,6 +391,7 @@
 
   <!-- Analysis / Move List Panel -->
   <div class="side-panel">
+    <!-- Engine Header: analysis switch, live eval, NPS/depth metadata, arrows & settings toggles -->
     <div class="engine-head">
       <div class="switch on" id="eng-switch" title="Toggle OpenMOR infinite analysis (Space)">
         <div class="switch-knob" id="eng-knob">&#10003;</div>
@@ -395,7 +413,7 @@
       <button class="icon-btn" id="settings-toggle" title="OpenMOR &amp; Play Settings">&#9881;</button>
     </div>
 
-    <!-- Settings Popover -->
+    <!-- Settings Popover: UCI engine options plus Play vs OpenMOR side and movetime -->
     <div class="popover" id="settings-popover">
       <div class="pop-row"><label>Threads (Lazy SMP)</label><input type="number" id="opt-threads" min="1" max="16" value="4"></div>
       <div class="pop-row"><label>Hash (MB)</label><input type="number" id="opt-hash" min="16" max="2048" step="16" value="128"></div>
@@ -433,7 +451,7 @@
       <div class="moves-grid" id="moves-grid"></div>
     </div>
 
-    <!-- Bottom Controls -->
+    <!-- Bottom Controls: load/play/flip actions on left, ply navigation on right -->
     <div class="nav-bar">
       <div class="nav-group">
         <button class="nav-btn" id="btn-load" title="Load FEN / PGN or Tal Game">&#128214;</button>
@@ -450,7 +468,7 @@
   </div>
 </div>
 
-<!-- Drag Ghost -->
+<!-- Drag Ghost: hidden off-flow image positioned over the cursor during piece drags -->
 <img id="drag-ghost" alt="">
 
 <!-- Load FEN / PGN / Tal Game Modal -->
@@ -470,10 +488,23 @@
 </div>
 
 <script>
+// Wrap the entire client app in an IIFE so helper functions and state do not leak onto `window`.
 (() => {
   const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+  // Map ASCII SAN piece prefixes to Unicode figurine glyphs (pawns and castling stay unchanged).
   const FIGURINE = { K: "♔", Q: "♕", R: "♖", B: "♗", N: "♘" };
 
+  /*
+   * Single client-side state store:
+   * - startFen / history / cursor: game timeline (`cursor === -1` displays `startFen`).
+   * - flipped / engineEnabled / showArrows: view and analysis toggles.
+   * - playSide / playMs / engineThinking: Play-vs-OpenMOR session state.
+   * - legalMap / turn / inCheck / kingSq / gameOver / outcomeText: server-validated position summary.
+   * - selectedSq / userMarks / userArrows: transient selection and right-click board annotations.
+   * - lines / depth / nps: latest live SSE analysis snapshot matching `currentFen()`.
+   * - options: UCI engine parameters sent to `/api/analyze` and `/api/engine_move`.
+   *   (`SharpTiebreak` has no popover input yet, so it keeps its default and passes through.)
+   */
   const state = {
     startFen: START_FEN,
     history: [],        // [{uci, san, fen, move_num, white, evalText, whiteCp, whiteMate}]
@@ -484,16 +515,16 @@
     playSide: "off",    // "off" | "w" | "b"
     playMs: 800,
     engineThinking: false,
-    legalMap: {},
+    legalMap: {},       // { fromSq: [{to, uci, promo, capture}, ...] } from /api/state
     turn: "w",
     inCheck: false,
     kingSq: "",
     gameOver: false,
     outcomeText: "",
     selectedSq: null,
-    userMarks: new Map(), // sq -> color string
-    userArrows: [],       // [{from, to, color}]
-    lines: {},
+    userMarks: new Map(), // sq -> color string (right-click circle highlights)
+    userArrows: [],       // [{from, to, color}] (right-drag annotation arrows)
+    lines: {},            // { "1": {score_text, white_cp, white_mate, pv, best_uci, ...}, ... }
     depth: 0,
     nps: 0,
     options: {
@@ -507,6 +538,7 @@
     },
   };
 
+  // Cache DOM references once at startup to avoid repeated document lookups during SSE updates.
   const els = {
     boardWrap: document.getElementById("board-wrap"),
     boardGrid: document.getElementById("board-grid"),
@@ -537,25 +569,31 @@
     btnPlay: document.getElementById("btn-play"),
   };
 
+  // Return the FEN currently shown on the board (either initial position or active ply).
   function currentFen() {
     return state.cursor >= 0 ? state.history[state.cursor].fen : state.startFen;
   }
 
+  // Return the UCI string of the move that led to the active ply, used to highlight origin/target squares.
   function lastMove() {
     return state.cursor >= 0 ? state.history[state.cursor].uci : "";
   }
 
+  // Parse the piece-placement field (field 0) of a FEN string into `{ square: "wP" | "bK" | ... }`.
   function fenToPieces(fen) {
     const placement = fen.split(" ")[0];
+    // Ranks appear from rank 8 (r = 0) down to rank 1 (r = 7).
     const ranks = placement.split("/");
     const map = {};
     const files = "abcdefgh";
     for (let r = 0; r < 8; r++) {
       let f = 0;
       for (const ch of ranks[r]) {
+        // Digits 1..8 encode runs of consecutive empty squares.
         if (ch >= "1" && ch <= "8") {
           f += parseInt(ch, 10);
         } else {
+          // Uppercase letters are White pieces; lowercase letters are Black pieces.
           const color = ch === ch.toUpperCase() ? "w" : "b";
           const pt = ch.toUpperCase();
           const sq = files[f] + (8 - r);
@@ -567,6 +605,8 @@
     return map;
   }
 
+  // Convert algebraic square name (e.g. "e4") to its center inside the 800x800 SVG viewBox.
+  // Each square spans 100x100 logical units; orientation mirrors both axes when `state.flipped` is true.
   function sqToCoords(sq) {
     const fi = "abcdefgh".indexOf(sq[0]);
     const ri = parseInt(sq[1], 10) - 1; // 0..7 bottom-to-top
@@ -575,6 +615,7 @@
     return { x: col * 100 + 50, y: row * 100 + 50 };
   }
 
+  // Inverse of `sqToCoords`: hit-test viewport pointer coordinates onto an algebraic square or null.
   function clientToSq(clientX, clientY) {
     const rect = els.boardGrid.getBoundingClientRect();
     const rx = (clientX - rect.left) / rect.width;
@@ -587,6 +628,7 @@
     return "abcdefgh"[fi] + (ri + 1);
   }
 
+  // Replace only a leading piece letter (K/Q/R/B/N) with its figurine glyph.
   function addFigurine(san) {
     if (!san) return "";
     const first = san[0];
@@ -594,6 +636,10 @@
     return san;
   }
 
+  // Map a White-perspective eval to the eval bar's white fill percentage (0..100).
+  // Forced mates snap to 100% (White mates) or 0% (Black mates).
+  // Centipawns use a logistic curve: winProb = 2 / (1 + exp(-0.00368208 * cp)) - 1 in (-1, 1),
+  // shifted to [0, 100] and clamped to [4, 96] so the losing side always retains a visible sliver.
   function whitePctFromEval(whiteCp, whiteMate) {
     if (whiteMate !== null && whiteMate !== undefined) {
       return whiteMate > 0 ? 100 : 0;
@@ -603,6 +649,8 @@
     return Math.max(4, Math.min(96, 50 + 50 * winProb));
   }
 
+  // Rebuild the 64 square cells in screen order (top-left row=0,col=0 to bottom-right row=7,col=7)
+  // and refresh highlights, edge coordinates, piece images, legal-move markers, and SVG overlays.
   function renderBoard() {
     const fen = currentFen();
     const pieces = fenToPieces(fen);
@@ -617,9 +665,11 @@
     const files = "abcdefgh";
     for (let row = 0; row < 8; row++) {
       for (let col = 0; col < 8; col++) {
+        // Flip both file and rank indices when viewing from Black's side.
         const fi = state.flipped ? 7 - col : col;
         const ri = state.flipped ? row : 7 - row;
         const sq = files[fi] + (ri + 1);
+        // a1 is (0, 0) -> even -> dark square; odd sums are light squares.
         const isLight = (fi + ri) % 2 === 1;
 
         const div = document.createElement("div");
@@ -630,7 +680,7 @@
         else if (sq === lmFrom || sq === lmTo) div.classList.add("last");
         if (state.inCheck && sq === state.kingSq) div.classList.add("in-check");
 
-        // Coordinates inside edge squares like Lichess
+        // Coordinates inside edge squares like Lichess (ranks on right column, files on bottom row).
         if (col === 7) {
           const rSpan = document.createElement("span");
           rSpan.className = "coord-rank";
@@ -648,6 +698,7 @@
           const img = document.createElement("img");
           img.className = "piece-img";
           img.src = `/pieces/${pieces[sq]}.svg`;
+          // Disable native browser ghost dragging so custom pointer drag logic handles movement.
           img.draggable = false;
           div.appendChild(img);
         }
@@ -664,6 +715,8 @@
     renderArrows();
   }
 
+  // Draw one vector arrow inside the 800x800 SVG overlay using unit-vector geometry.
+  // Note: SVG elements must use `createElementNS` with the SVG namespace to render.
   function drawArrowSvg(svg, fromSq, toSq, color, widthPx) {
     if (!fromSq || !toSq || fromSq === toSq) return;
     const a = sqToCoords(fromSq);
@@ -672,11 +725,13 @@
     const dy = b.y - a.y;
     const len = Math.hypot(dx, dy);
     if (len < 1) return;
+    // Unit direction vector (ux, uy) pointing from origin center to destination center.
     const ux = dx / len;
     const uy = dy / len;
     const headLen = 28;
     const headW = 24;
     const startOff = 14;
+    // Start slightly past the origin center and stop inside the arrowhead base so rounded caps do not poke out.
     const x1 = a.x + ux * startOff;
     const y1 = a.y + uy * startOff;
     const x2 = b.x - ux * (headLen * 0.72);
@@ -692,6 +747,7 @@
     line.setAttribute("stroke-linecap", "round");
     svg.appendChild(line);
 
+    // Triangular arrowhead built from the tip (4 units short of center) and perpendicular base offsets (-uy, ux).
     const tipX = b.x - ux * 4;
     const tipY = b.y - uy * 4;
     const baseX = b.x - ux * headLen;
@@ -704,6 +760,8 @@
     svg.appendChild(poly);
   }
 
+  // Choose annotation color from modifier keys:
+  // Shift+Alt/Ctrl -> orange | Shift -> red | Alt/Ctrl -> blue | none -> green.
   function getAnnotColor(e) {
     if (e.shiftKey && (e.altKey || e.ctrlKey)) return "rgba(230, 159, 0, 0.85)";
     if (e.shiftKey) return "rgba(195, 42, 42, 0.82)";
@@ -711,6 +769,7 @@
     return "rgba(21, 120, 27, 0.80)";
   }
 
+  // Draw a hollow square highlight ring (radius 44 inside a 50-unit half-square).
   function drawCircleSvg(svg, sq, color) {
     const c = sqToCoords(sq);
     const circle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
@@ -723,11 +782,13 @@
     svg.appendChild(circle);
   }
 
+  // Repaint the SVG annotation layer: engine MultiPV arrows underneath, user circles and arrows on top.
   function renderArrows() {
     const svg = els.arrowLayer;
     svg.innerHTML = "";
     if (state.showArrows && state.engineEnabled) {
       const mpvs = Object.keys(state.lines).sort((a, b) => Number(a) - Number(b));
+      // Paint weaker MultiPV lines first so PV #1 renders last (visually on top).
       for (let idx = mpvs.length - 1; idx >= 0; idx--) {
         const ln = state.lines[mpvs[idx]];
         if (!ln || !ln.best_uci || ln.best_uci.length < 4) continue;
@@ -746,6 +807,7 @@
     }
   }
 
+  // Update headline eval readout, eval bar fill/orientation, depth/NPS, Tal badge, and MultiPV rows.
   function renderEvalAndPv() {
     const l1 = state.lines["1"];
     if (!state.engineEnabled) {
@@ -761,7 +823,7 @@
       const pct = whitePctFromEval(l1.white_cp, l1.white_mate);
       els.evalFill.style.height = `${pct}%`;
 
-      // Record eval onto active move cell if analyzing that exact position
+      // Record eval onto active move cell if analyzing that exact position so revisiting keeps the score.
       if (state.cursor >= 0) {
         state.history[state.cursor].evalText = l1.score_text;
         state.history[state.cursor].whiteCp = l1.white_cp;
@@ -769,6 +831,7 @@
         updateActiveMoveEval();
       }
     } else if (state.cursor >= 0 && state.history[state.cursor].evalText) {
+      // Reuse the cached eval while a fresh search has not emitted depth 1 yet.
       const m = state.history[state.cursor];
       els.evalScore.textContent = m.evalText;
       els.evalFill.style.height = `${whitePctFromEval(m.whiteCp, m.whiteMate)}%`;
@@ -777,6 +840,7 @@
       els.evalFill.style.height = "50%";
     }
 
+    // Flip eval fill anchor so White's portion stays on the same vertical side as White's pieces.
     els.evalBar.classList.toggle("flipped", state.flipped);
     els.engDepth.textContent = `Depth ${state.depth}`;
     if (state.nps > 0) {
@@ -805,10 +869,12 @@
       mvWrap.className = "pv-moves";
 
       ln.pv.forEach((tok, idx) => {
+        // Show "N. " for every White move, and "N... " only on the first token if the PV starts on Black's turn.
         const prefix = tok.white ? `${tok.move_num}. ` : (idx === 0 ? `${tok.move_num}... ` : "");
         const sp = document.createElement("span");
         sp.className = "pv-tok";
         sp.textContent = prefix + addFigurine(tok.san);
+        // Only the immediate root move (idx === 0) is legal right now and clickable to play.
         if (idx === 0) {
           sp.title = "Play engine move";
           sp.onclick = () => submitMove(tok.uci);
@@ -823,6 +889,7 @@
     }
   }
 
+  // Update only the active move cell's inline eval text to avoid rebuilding the whole move table on every info line.
   function updateActiveMoveEval() {
     const active = els.movesGrid.querySelector(".mv-cell.active .mv-eval");
     if (active && state.cursor >= 0 && state.history[state.cursor].evalText) {
@@ -830,6 +897,7 @@
     }
   }
 
+  // Populate the 3-column move grid (move number | White ply | Black ply) and scroll the active ply into view.
   function renderMoveList() {
     els.movesGrid.innerHTML = "";
     const hist = state.history;
@@ -842,7 +910,7 @@
       els.movesGrid.appendChild(numCell);
 
       if (!first.white) {
-        // PGN started on Black's turn
+        // PGN or FEN started on Black's turn: pad the White column with "...".
         const blank = document.createElement("div");
         blank.className = "mv-cell";
         blank.innerHTML = `<span>...</span>`;
@@ -856,6 +924,7 @@
           els.movesGrid.appendChild(makeMoveCell(hist[i + 1], i + 1));
           i += 2;
         } else {
+          // Trailing White move with no Black reply yet: add an empty cell to preserve grid alignment.
           const empty = document.createElement("div");
           empty.className = "mv-cell";
           els.movesGrid.appendChild(empty);
@@ -868,6 +937,7 @@
     if (active) active.scrollIntoView({ block: "nearest" });
   }
 
+  // Build one clickable move cell showing figurine SAN and any recorded evaluation.
   function makeMoveCell(mv, idx) {
     const cell = document.createElement("div");
     cell.className = "mv-cell" + (idx === state.cursor ? " active" : "");
@@ -882,6 +952,7 @@
     return cell;
   }
 
+  // Show/hide the status banner for engine thinking, game termination, or active Play-vs-OpenMOR mode.
   function renderStatus() {
     if (state.engineThinking) {
       els.statusText.textContent = "OpenMOR is thinking...";
@@ -899,6 +970,7 @@
     els.btnPlay.classList.toggle("active", state.playSide !== "off");
   }
 
+  // Minimal fetch wrapper: sends JSON POST when `body` is provided, otherwise performs GET.
   async function api(path, body = null) {
     const res = await fetch(path, body ? {
       method: "POST",
@@ -908,6 +980,8 @@
     return res.json();
   }
 
+  // Synchronize UI and engine with `currentFen()`: fetch legal moves, redraw, and either
+  // launch a timed engine reply (Play-vs-OpenMOR mode) or restart infinite analysis.
   async function syncPosition(triggerEngineReply = false) {
     state.selectedSq = null;
     state.userMarks.clear();
@@ -940,6 +1014,8 @@
     });
   }
 
+  // Request a timed move from OpenMOR and apply it without re-triggering another engine reply.
+  // `try...finally` guarantees `engineThinking` unlocks even if the HTTP request fails.
   async function runEngineMove() {
     state.engineThinking = true;
     renderStatus();
@@ -949,6 +1025,7 @@
         movetime_ms: state.playMs,
         options: state.options,
       });
+      // Ignore UCI's "0000" null-move sentinel if no legal move was returned.
       if (res.uci && res.uci !== "0000") {
         await submitMove(res.uci, false, res.eval_text);
       }
@@ -958,12 +1035,13 @@
     }
   }
 
+  // Validate a move server-side via `/api/move`, append it to history, and sync the new position.
   async function submitMove(uci, checkEngineReply = true, knownEval = "") {
     if (state.engineThinking && checkEngineReply) return;
     const res = await api("/api/move", { fen: currentFen(), uci });
     if (res.error) return;
 
-    // Truncate future branch if moving from an earlier ply
+    // Truncate future branch if moving from an earlier ply (new move replaces old continuation).
     if (state.cursor < state.history.length - 1) {
       state.history = state.history.slice(0, state.cursor + 1);
     }
@@ -981,6 +1059,7 @@
     await syncPosition(checkEngineReply);
   }
 
+  // Open the Q/R/B/N promotion picker for the side to move and submit the chosen 5-char UCI move.
   function askPromotion(fromSq, toSq) {
     const color = state.turn;
     els.promoBox.innerHTML = "";
@@ -999,6 +1078,8 @@
     els.promoOverlay.classList.add("open");
   }
 
+  // Attempt to play `fromSq -> toSq` against the server-supplied `legalMap`.
+  // Returns false if illegal; opens the promotion dialog when any candidate flags `promo`.
   function tryBoardMove(fromSq, toSq) {
     const candidates = (state.legalMap[fromSq] || []).filter((m) => m.to === toSq);
     if (candidates.length === 0) return false;
@@ -1010,6 +1091,7 @@
     return true;
   }
 
+  // Navigate to any history index (-1 for `startFen`, up to `history.length - 1`) without triggering Play-vs-OpenMOR.
   async function jumpTo(idx) {
     const clamped = Math.max(-1, Math.min(state.history.length - 1, idx));
     if (clamped === state.cursor) return;
@@ -1017,12 +1099,13 @@
     await syncPosition(false);
   }
 
-  // Mouse interactions: click-click, drag-drop, right-click marks/arrows
+  // Mouse interactions: unified click-to-move, drag-and-drop (6px jitter threshold), and right-click marks/arrows.
   let dragFrom = null;
   let dragMoved = false;
   let dragStart = { x: 0, y: 0 };
   let rightDragFrom = null;
 
+  // Suppress the native context menu on the board so right-clicks can draw circles and arrows.
   els.boardGrid.addEventListener("contextmenu", (e) => e.preventDefault());
   els.boardGrid.addEventListener("mousedown", (e) => {
     const sq = clientToSq(e.clientX, e.clientY);
@@ -1031,18 +1114,22 @@
       rightDragFrom = sq;
       return;
     }
+    // Ignore non-left buttons and lock board input while the engine is computing a reply.
     if (e.button !== 0 || state.engineThinking) return;
 
     const pieces = fenToPieces(currentFen());
     const piece = pieces[sq];
+    // Complete a click-to-move if a piece was already selected and the clicked square is a legal target.
     if (state.selectedSq && tryBoardMove(state.selectedSq, sq)) {
       return;
     }
+    // Any new left-click clears user annotation marks and arrows.
     if (state.userMarks.size > 0 || state.userArrows.length > 0) {
       state.userMarks.clear();
       state.userArrows = [];
       renderArrows();
     }
+    // Select friendly piece with legal moves and arm potential drag tracking.
     if (piece && piece[0] === state.turn && state.legalMap[sq]) {
       dragFrom = sq;
       dragMoved = false;
@@ -1055,8 +1142,10 @@
     }
   });
 
+  // Track pointer movement globally so fast drags stay smooth even outside `.board-grid`.
   window.addEventListener("mousemove", (e) => {
     if (!dragFrom) return;
+    // Require >6px movement before spawning `#drag-ghost` so normal clicks never flash a dragged piece.
     if (!dragMoved && Math.hypot(e.clientX - dragStart.x, e.clientY - dragStart.y) > 6) {
       dragMoved = true;
       const pieces = fenToPieces(currentFen());
@@ -1075,15 +1164,18 @@
     }
   });
 
+  // Listen on `window` so releasing outside the board still cleans up drag state and hides the ghost.
   window.addEventListener("mouseup", (e) => {
     if (e.button === 2 && rightDragFrom) {
       const toSq = clientToSq(e.clientX, e.clientY);
       const color = getAnnotColor(e);
       if (toSq === rightDragFrom) {
+        // Same-square right-click toggles a circle mark (or recolors it if modifier changed).
         if (state.userMarks.get(toSq) === color) state.userMarks.delete(toSq);
         else state.userMarks.set(toSq, color);
         renderArrows();
       } else if (toSq) {
+        // Right-drag toggles an identical-color arrow or replaces a differently colored arrow on the same pair.
         const existingIdx = state.userArrows.findIndex((a) => a.from === rightDragFrom && a.to === toSq && a.color === color);
         if (existingIdx >= 0) {
           state.userArrows.splice(existingIdx, 1);
@@ -1105,6 +1197,7 @@
     dragMoved = false;
     els.dragGhost.style.display = "none";
 
+    // Only attempt a move on release if a real drag occurred; plain clicks keep `selectedSq` active.
     if (wasDragged) {
       const toSq = clientToSq(e.clientX, e.clientY);
       if (toSq && toSq !== fromSq) {
@@ -1113,13 +1206,14 @@
     }
   });
 
-  // SSE stream from OpenMOR
+  // Open a Server-Sent Events stream from OpenMOR and auto-reconnect after 1.5s on drop.
   function connectStream() {
     const es = new EventSource("/api/stream");
     es.onmessage = (evt) => {
       const msg = JSON.parse(evt.data);
       if (msg.type === "state") {
         const d = msg.data;
+        // Drop late snapshots whose FEN no longer matches the currently displayed position.
         if (d.fen !== currentFen()) return;
         state.lines = d.lines || {};
         state.depth = d.depth || 0;
@@ -1135,6 +1229,7 @@
   }
 
   // UI Control Bindings
+  // Toggle infinite analysis on/off via the engine switch.
   els.engSwitch.onclick = async () => {
     state.engineEnabled = !state.engineEnabled;
     els.engSwitch.classList.toggle("on", state.engineEnabled);
@@ -1144,6 +1239,7 @@
     renderArrows();
   };
 
+  // Cycle MultiPV lines through 1 -> 2 -> 3 -> 1 and mirror into the settings input.
   els.mpvToggle.onclick = async () => {
     state.options.MultiPV = (state.options.MultiPV % 3) + 1;
     document.getElementById("opt-mpv").value = state.options.MultiPV;
@@ -1157,6 +1253,7 @@
     renderArrows();
   };
 
+  // Stop click bubbling inside the settings toggle/popover so the document-wide closer only fires on outside clicks.
   els.settingsToggle.onclick = (e) => {
     e.stopPropagation();
     els.settingsPop.classList.toggle("open");
@@ -1164,6 +1261,7 @@
   els.settingsPop.onclick = (e) => e.stopPropagation();
   document.addEventListener("click", () => els.settingsPop.classList.remove("open"));
 
+  // Read and clamp popover settings, then re-sync (triggering an engine move immediately if it is now the engine's turn).
   document.getElementById("apply-opts").onclick = async () => {
     state.options.Threads = Math.max(1, Math.min(16, parseInt(document.getElementById("opt-threads").value || "4", 10)));
     state.options.Hash = Math.max(16, Math.min(2048, parseInt(document.getElementById("opt-hash").value || "128", 10)));
@@ -1184,6 +1282,7 @@
     renderEvalAndPv();
   };
 
+  // Toggle Play-vs-OpenMOR: when enabling from "off", assign OpenMOR to the side NOT currently to move.
   els.btnPlay.onclick = async () => {
     if (state.playSide === "off") {
       state.playSide = state.turn === "w" ? "b" : "w";
@@ -1197,6 +1296,7 @@
     }
   };
 
+  // History navigation bar and game-reset button.
   document.getElementById("nav-first").onclick = () => jumpTo(-1);
   document.getElementById("nav-prev").onclick = () => jumpTo(state.cursor - 1);
   document.getElementById("nav-next").onclick = () => jumpTo(state.cursor + 1);
@@ -1208,7 +1308,7 @@
     await syncPosition(false);
   };
 
-  // Load FEN / PGN / Tal Game modal
+  // Load FEN / PGN / Tal Game modal bindings.
   document.getElementById("btn-load").onclick = () => {
     els.fenDisplay.textContent = `Current FEN: ${currentFen()}`;
     els.pgnInput.value = "";
@@ -1225,6 +1325,7 @@
     els.loadModal.classList.remove("open");
     await syncPosition(false);
   };
+  // Load a random decisive Tal game and jump to ply 20 (index 19, after move 10) to start in the middlegame.
   document.getElementById("btn-tal-game").onclick = async () => {
     const res = await api("/api/tal_game");
     if (res.error) { alert(res.error); return; }
@@ -1234,6 +1335,7 @@
     els.loadModal.classList.remove("open");
     await syncPosition(false);
   };
+  // Send raw FEN/PGN text to `/api/parse_pgn` and jump to the final position of the parsed mainline.
   document.getElementById("btn-apply-load").onclick = async () => {
     const res = await api("/api/parse_pgn", { text: els.pgnInput.value });
     if (res.error) { alert(res.error); return; }
@@ -1244,7 +1346,7 @@
     await syncPosition(false);
   };
 
-  // Keyboard shortcuts
+  // Global keyboard shortcuts (ignored while typing inside input/textarea fields).
   window.addEventListener("keydown", (e) => {
     if (e.target.tagName === "TEXTAREA" || e.target.tagName === "INPUT") return;
     if (e.key === "ArrowLeft") { e.preventDefault(); jumpTo(state.cursor - 1); }
@@ -1255,6 +1357,7 @@
     else if (e.key === " ") { e.preventDefault(); els.engSwitch.click(); }
   });
 
+  // Bootstrap: connect the SSE stream first so live updates arrive as soon as initial analysis starts.
   connectStream();
   syncPosition(false);
 })();
