@@ -8,18 +8,16 @@ evaluation network for OpenMOR:
   2. `process-pgns`: Merge and deduplicate player PGNs, filter to winning games
                      played within the target year window, extract quiet middlegame
                      and early-endgame positions, and rescore them in parallel with
-                     Stockfish into 32-byte BulletFormat records plus companion
-                     per-record game IDs (for leak-free game-level splitting).
-  3. `stream-data`:  Stream Zstd-compressed BulletFormat shards from Hugging Face
-                     and retain sharp positions as a broad strength anchor.
-  4. `task-vector`:  Non-gradient weight-space steering along (Sacrifice - Base).
-  5. `calibrate-k`:  Fit the optimal WDL sigmoid temperature `eval_k` for any
-                     BulletFormat dataset by minimizing outcome Brier loss.
-  6. `finetune`:     Fine-tune a quantized (768 -> 1024) x 2 -> 1 SCReLU NNUE in
+                     Stockfish into compact 32-byte records (BulletFormat binary
+                     layout) plus companion per-record game IDs (for leak-free
+                     game-level splitting).
+  3. `task-vector`:  Non-gradient weight-space steering along (Sacrifice - Base).
+  4. `calibrate-k`:  Fit the optimal WDL sigmoid temperature `eval_k` for any
+                     rescored dataset by minimizing outcome Brier loss.
+  5. `finetune`:     Fine-tune a quantized (768 -> 1024) x 2 -> 1 SCReLU NNUE in
                      PyTorch using ASAM (Adaptive Sharpness-Aware Minimization)
                      wrapped around AdamW, leak-free game-level train/val splits,
-                     dual validation tracking (anchor vs style), L2 anchoring to
-                     base weights, and overflow-safe int16 binary export.
+                     L2 anchoring to base weights, and overflow-safe int16 export.
 """
 
 from __future__ import annotations
@@ -215,101 +213,6 @@ def cmd_fetch_pgns(force: bool = False, workers: int = 6) -> None:
             stem, status = fut.result()
             done += 1
             print(f"  [{done:>2}/{len(ATTACKER_ARCHIVES)}] {stem:<16} {status}")
-
-
-def filter_aggressive_chunk(records: np.ndarray, keep_draw_frac: float = 0.08) -> np.ndarray:
-    """Retain sharp, decisive middlegame Bullet records plus controlled draw/endgame slices.
-
-    Keeping a small slice of draws and endgames prevents the network from forgetting
-    endgame conversion, fortress recognition, and defensive drawing technique while
-    biasing overall representation capacity toward tactical middlegame play.
-    """
-    occ = np.ascontiguousarray(records["occ"])
-    pop_lut = np.array([bin(i).count("1") for i in range(256)], dtype=np.uint8)
-    piece_counts = pop_lut[occ.view(np.uint8).reshape(-1, 8)].sum(axis=1)
-
-    pcs_bytes = records["pcs"]
-    nibbles = np.empty((len(records), 32), dtype=np.uint8)
-    nibbles[:, 0::2] = pcs_bytes & 0x0F
-    nibbles[:, 1::2] = (pcs_bytes >> 4) & 0x0F
-
-    idx = np.arange(32)[None, :] < piece_counts[:, None]
-    pt = nibbles & 0x07
-    side = (nibbles >> 3) & 0x01
-    val_lut = np.array([1, 3, 3, 5, 9, 0, 0, 0], dtype=np.int16)
-    vals = val_lut[pt] * idx.astype(np.int16)
-    stm_mat = np.where(side == 0, vals, 0).sum(axis=1)
-    opp_mat = np.where(side == 1, vals, 0).sum(axis=1)
-    mat_diff = np.abs(stm_mat - opp_mat)
-    has_queen = ((pt == 4) & idx).any(axis=1)
-
-    scores = np.abs(records["score"])
-    res = records["result"]  # 0=loss, 1=draw, 2=win from STM perspective
-
-    is_middlegame = piece_counts >= 12
-    is_endgame = (piece_counts >= 5) & (piece_counts < 12)
-    is_sharp = (mat_diff >= 2) | (scores >= 65) | (has_queen & (piece_counts >= 16))
-    is_decisive = res != 1
-
-    keep_mg = is_middlegame & (
-        (is_decisive & is_sharp)
-        | (mat_diff >= 2)
-        | (is_decisive & (np.random.rand(len(records)) < 0.35))
-        | ((~is_decisive) & is_sharp & (np.random.rand(len(records)) < keep_draw_frac))
-    )
-    keep_eg = is_endgame & (
-        (is_decisive & (np.random.rand(len(records)) < 0.25))
-        | ((~is_decisive) & (np.random.rand(len(records)) < 0.04))
-    )
-    return records[keep_mg | keep_eg]
-
-
-def cmd_stream_data(target_positions: int, out_path: Path, repo_file: str) -> None:
-    """Stream Zstd-compressed BulletFormat shards from Hugging Face and filter on the fly."""
-    import requests
-    import zstandard as zstd
-
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    shards = [s.strip() for s in repo_file.split(",") if s.strip()]
-    print(f"Streaming Bullet records ({len(shards)} shard(s)) -> target {target_positions:,} sharp positions")
-
-    kept_total = 0
-    seen_total = 0
-
-    with out_path.open("wb") as out_f:
-        for shard in shards:
-            if kept_total >= target_positions:
-                break
-            url = f"https://huggingface.co/datasets/linrock/bullet-training-data/resolve/main/{shard}"
-            print(f"  shard: {url}")
-            dctx = zstd.ZstdDecompressor()
-            with requests.get(url, stream=True, timeout=60) as resp:
-                resp.raise_for_status()
-                with dctx.stream_reader(resp.raw) as reader:
-                    leftover = b""
-                    while kept_total < target_positions:
-                        chunk = reader.read(4 * 1024 * 1024)
-                        if not chunk:
-                            break
-                        buf = leftover + chunk
-                        n_rec = len(buf) // 32
-                        if n_rec == 0:
-                            leftover = buf
-                            continue
-                        usable = n_rec * 32
-                        leftover = buf[usable:]
-                        recs = np.frombuffer(buf[:usable], dtype=BULLET_DTYPE)
-                        seen_total += len(recs)
-                        filt = filter_aggressive_chunk(recs)
-                        if len(filt) > 0:
-                            need = target_positions - kept_total
-                            if len(filt) > need:
-                                filt = filt[:need]
-                            out_f.write(filt.tobytes())
-                            kept_total += len(filt)
-                        if seen_total % 500_000 < len(recs):
-                            print(f"  seen={seen_total:,} kept={kept_total:,} ({100.0 * kept_total / max(1, seen_total):.1f}%)")
-    print(f"Saved {kept_total:,} sharp anchor positions ({out_path.stat().st_size / 1e6:.1f} MB) -> {out_path}")
 
 
 def pack_board_to_bullet(board, score_cp: int, result_u8: int) -> bytes:
@@ -1254,11 +1157,6 @@ def main() -> int:
     p_tv.add_argument("--alpha", type=float, default=0.35)
     p_tv.add_argument("--out", type=Path, default=NET_DIR / "openmor_tv.nnue")
 
-    p_sd = sub.add_parser("stream-data")
-    p_sd.add_argument("--positions", type=int, default=1_500_000)
-    p_sd.add_argument("--repo-file", default="S1/UHO.pdist.iter-10.bullet.bin.zst")
-    p_sd.add_argument("--out", type=Path, default=TRAIN_DIR / "aggressive_bullet.bin")
-
     p_ck = sub.add_parser("calibrate-k")
     p_ck.add_argument("path", type=Path)
 
@@ -1287,8 +1185,6 @@ def main() -> int:
         )
     elif args.cmd == "task-vector":
         cmd_task_vector(args.alpha, args.out)
-    elif args.cmd == "stream-data":
-        cmd_stream_data(args.positions, args.out, args.repo_file)
     elif args.cmd == "calibrate-k":
         fit_eval_k(args.path)
     elif args.cmd == "finetune":
