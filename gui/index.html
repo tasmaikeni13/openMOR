@@ -3,9 +3,9 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>OpenMOR — Study &amp; Analysis Board</title>
+<title>OpenMOR — Study &amp; Play</title>
 <style>
-  /* Theme design tokens: dark study palette, classic wood board colors, and highlight overlays */
+  /* Theme design tokens: dark UI shell paired with selectable board color palettes */
   :root {
     --bg: #161512;
     --panel: #262421;
@@ -22,9 +22,15 @@
     --blue-active: #3692e7;
     --green: #629924;
     --orange-tick: #d87a24;
+    --danger: #d94c4c;
+    --warn: #e0a63b;
   }
 
-  /* Disable text selection globally so rapid clicks and drags never highlight board labels */
+  /* Selectable chessboard palettes applied via `data-theme` on `<body>` */
+  body[data-theme="green"] { --light-sq: #eeeed2; --dark-sq: #769656; --last-move: rgba(246, 246, 105, 0.52); }
+  body[data-theme="blue"]  { --light-sq: #dee3e6; --dark-sq: #8ca2ad; --last-move: rgba(255, 224, 102, 0.46); }
+  body[data-theme="slate"] { --light-sq: #b8bec6; --dark-sq: #5c6670; --last-move: rgba(102, 178, 255, 0.36); }
+
   * { box-sizing: border-box; user-select: none; }
   html, body {
     margin: 0; padding: 0; height: 100%; width: 100%;
@@ -33,185 +39,148 @@
     overflow: hidden;
   }
 
-  /* Centered 3-column horizontal shell: square board | eval bar | right analysis/move panel */
+  /* 3-column centered shell: board column (player bars + board) | eval bar | right panel */
   .app {
     display: flex; align-items: center; justify-content: center;
-    gap: 10px; height: 100vh; width: 100vw; padding: 12px 16px;
+    gap: 10px; height: 100vh; width: 100vw; padding: 10px 14px;
   }
 
-  /* Left board column: reserves 390px horizontally for eval bar, gaps, padding, and side panel */
+  /* Left column holds top player strip, square chessboard, and bottom player strip */
+  .board-col {
+    display: flex; flex-direction: column; gap: 6px; flex-shrink: 0;
+    --board-size: min(calc(100vh - 96px), calc(100vw - 420px));
+    width: max(340px, var(--board-size));
+  }
+
+  /* Player metadata bars displaying name, captured pieces, material delta, and chess clock */
+  .player-bar {
+    display: flex; align-items: center; justify-content: space-between;
+    height: 34px; padding: 0 8px;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 3px;
+    gap: 8px;
+  }
+  .player-left {
+    display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1;
+  }
+  .turn-dot {
+    width: 9px; height: 9px; border-radius: 50%; background: #4a4743; flex-shrink: 0;
+  }
+  .player-bar.active .turn-dot { background: var(--green); box-shadow: 0 0 6px rgba(98,153,36,0.85); }
+  .player-name {
+    color: var(--text-bright); font-weight: 600; font-size: 13px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .captured-row {
+    display: flex; align-items: center; gap: 1px; font-size: 14px;
+    color: #d6d3ce; letter-spacing: -1px; overflow: hidden; white-space: nowrap;
+  }
+  .mat-diff {
+    font-size: 12px; color: var(--muted); font-weight: 700; margin-left: 4px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Digital chess clock pill with active, low-time (<20s), and critical (<10s) states */
+  .clock {
+    font-family: Consolas, "Cascadia Mono", ui-monospace, monospace;
+    font-size: 16px; font-weight: 700; font-variant-numeric: tabular-nums;
+    padding: 3px 10px; border-radius: 3px; min-width: 82px; text-align: center;
+    background: #1c1a18; color: #9c9892; border: 1px solid #35322e;
+    transition: background 0.15s, color 0.15s;
+  }
+  .clock.running { background: #ececec; color: #161512; border-color: #fff; }
+  .clock.low { background: #5c3a14; color: #ffcf7a; border-color: #b87324; }
+  .clock.critical { background: #6b1d1d; color: #ffd4d4; border-color: #e05252; animation: pulse 0.9s infinite alternate; }
+  .clock.hidden { display: none; }
+  @keyframes pulse { from { opacity: 1; } to { opacity: 0.72; } }
+
+  /* Square chessboard container */
   .board-wrap {
     position: relative;
-    width: min(calc(100vh - 24px), calc(100vw - 390px));
-    height: min(calc(100vh - 24px), calc(100vw - 390px));
-    min-width: 340px; min-height: 340px;
+    width: max(340px, var(--board-size));
+    height: max(340px, var(--board-size));
     border-radius: 3px;
     overflow: hidden;
     box-shadow: 0 6px 24px rgba(0, 0, 0, 0.55);
-    flex-shrink: 0;
   }
-
-  /* 8x8 equal-cell grid; child square DOM order flips with `state.flipped` */
   .board-grid {
-    display: grid;
-    grid-template-columns: repeat(8, 1fr);
-    grid-template-rows: repeat(8, 1fr);
+    display: grid; grid-template-columns: repeat(8, 1fr); grid-template-rows: repeat(8, 1fr);
     width: 100%; height: 100%;
   }
-
-  /* Square cell and stacking order inside the board:
-     z-index 1: check glow | 2: coords & piece SVG | 4: legal dots/rings | 5: SVG arrows | 20: promotion UI */
   .sq {
     position: relative; width: 100%; height: 100%;
     display: flex; align-items: center; justify-content: center;
     cursor: pointer;
   }
-  /* Text `color` is intentionally inverted to the opposite square tone for edge coordinate contrast */
   .sq.light { background: var(--light-sq); color: var(--dark-sq); }
   .sq.dark  { background: var(--dark-sq); color: var(--light-sq); }
-  .sq.last::after {
-    content: ""; position: absolute; inset: 0;
-    background: var(--last-move); pointer-events: none;
-  }
-  .sq.selected::after {
-    content: ""; position: absolute; inset: 0;
-    background: var(--select-sq); pointer-events: none;
-  }
-  /* Radial red halo behind the king currently in check */
+  .sq.last::after { content: ""; position: absolute; inset: 0; background: var(--last-move); pointer-events: none; }
+  .sq.selected::after { content: ""; position: absolute; inset: 0; background: var(--select-sq); pointer-events: none; }
   .sq.in-check::before {
-    content: ""; position: absolute; inset: 0;
-    background: radial-gradient(ellipse at center, rgba(255, 0, 0, 0.9) 0%, rgba(231, 0, 0, 0.65) 35%, rgba(169, 0, 0, 0) 75%);
-    pointer-events: none; z-index: 1;
+    content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 1;
+    background: radial-gradient(ellipse at center, rgba(255,0,0,0.9) 0%, rgba(231,0,0,0.65) 35%, rgba(169,0,0,0) 75%);
   }
 
-  /* Rank labels sit inside the right edge; file labels sit inside the bottom edge */
-  .coord-rank {
-    position: absolute; top: 3px; right: 4px;
-    font-size: 11px; font-weight: 700; line-height: 1;
-    pointer-events: none; z-index: 2; opacity: 0.88;
-  }
-  .coord-file {
-    position: absolute; bottom: 2px; left: 4px;
-    font-size: 11px; font-weight: 700; line-height: 1;
-    pointer-events: none; z-index: 2; opacity: 0.88;
-  }
+  .coord-rank { position: absolute; top: 3px; right: 4px; font-size: 11px; font-weight: 700; line-height: 1; pointer-events: none; z-index: 2; opacity: 0.88; }
+  .coord-file { position: absolute; bottom: 2px; left: 4px; font-size: 11px; font-weight: 700; line-height: 1; pointer-events: none; z-index: 2; opacity: 0.88; }
+  body.hide-coords .coord-rank, body.hide-coords .coord-file { display: none; }
 
-  /* pointer-events: none keeps hit-testing attached to the parent square */
-  .piece-img {
-    width: 92%; height: 92%; object-fit: contain;
-    position: relative; z-index: 2; pointer-events: none;
-  }
+  .piece-img { width: 92%; height: 92%; object-fit: contain; position: relative; z-index: 2; pointer-events: none; }
+  .legal-dot { position: absolute; width: 26%; height: 26%; border-radius: 50%; background: rgba(20, 85, 30, 0.42); z-index: 4; pointer-events: none; }
+  .legal-cap { position: absolute; inset: 0; z-index: 4; pointer-events: none; background: radial-gradient(transparent 0%, transparent 78%, rgba(20, 85, 30, 0.45) 80%); }
 
-  /* Legal destination overlays: centered dot for quiet moves, corner ring for captures */
-  .legal-dot {
-    position: absolute; width: 26%; height: 26%;
-    border-radius: 50%; background: rgba(20, 85, 30, 0.42);
-    z-index: 4; pointer-events: none;
-  }
-  .legal-cap {
-    position: absolute; inset: 0; z-index: 4; pointer-events: none;
-    background: radial-gradient(transparent 0%, transparent 78%, rgba(20, 85, 30, 0.45) 80%);
-  }
+  svg.arrows { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 5; }
+  #drag-ghost { position: fixed; pointer-events: none; z-index: 9999; transform: translate(-50%, -50%); display: none; }
 
-  /* Full-board transparent SVG layer for engine PV arrows and right-click user annotations */
-  svg.arrows {
-    position: absolute; inset: 0; width: 100%; height: 100%;
-    pointer-events: none; z-index: 5;
-  }
-
-  /* Drag ghost: fixed-position floating piece centered on cursor via translate(-50%, -50%) */
-  #drag-ghost {
-    position: fixed; pointer-events: none; z-index: 9999;
-    transform: translate(-50%, -50%); display: none;
-  }
-
-  /* Middle eval bar: dark background represents Black; white fill height encodes White win chance */
+  /* Vertical eval bar aligned to the chessboard height */
   .eval-bar {
-    position: relative;
-    width: 18px;
-    height: min(calc(100vh - 24px), calc(100vw - 390px));
-    min-height: 340px;
-    background: #403d39;
-    border-radius: 2px;
-    overflow: hidden;
-    flex-shrink: 0;
+    position: relative; width: 18px;
+    height: max(340px, min(calc(100vh - 96px), calc(100vw - 420px)));
+    background: #403d39; border-radius: 2px; overflow: hidden; flex-shrink: 0;
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
   }
-  /* White's fill normally anchors to bottom: 0; when flipped it anchors to top: 0 */
-  .eval-fill {
-    position: absolute; left: 0; right: 0; bottom: 0;
-    height: 50%;
-    background: #f2f2f2;
-    transition: height 0.28s ease;
-  }
+  .eval-fill { position: absolute; left: 0; right: 0; bottom: 0; height: 50%; background: #f2f2f2; transition: height 0.25s ease; }
   .eval-bar.flipped .eval-fill { top: 0; bottom: auto; }
-  /* Subtle eighth-height reference ticks and orange 50% equal-position divider */
-  .eval-tick {
-    position: absolute; left: 0; right: 0; height: 1px;
-    background: rgba(120, 120, 120, 0.35); pointer-events: none; z-index: 2;
-  }
-  .eval-zero {
-    position: absolute; left: 0; right: 0; top: 50%; height: 2px;
-    background: var(--orange-tick); transform: translateY(-50%);
-    pointer-events: none; z-index: 3;
-  }
+  .eval-tick { position: absolute; left: 0; right: 0; height: 1px; background: rgba(120,120,120,0.35); pointer-events: none; z-index: 2; }
+  .eval-zero { position: absolute; left: 0; right: 0; top: 50%; height: 2px; background: var(--orange-tick); transform: translateY(-50%); pointer-events: none; z-index: 3; }
 
-  /* Right panel: vertical stack for engine header, PV lines, status ribbon, move list, and nav bar */
+  /* Right panel stacking header, PV lines, status ribbon, eval graph, move grid, action bars */
   .side-panel {
     display: flex; flex-direction: column;
-    flex: 1; min-width: 340px; max-width: 450px;
-    height: min(calc(100vh - 24px), calc(100vw - 390px));
-    min-height: 340px;
-    background: var(--panel);
-    border-radius: 3px;
-    overflow: hidden;
-    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
-    position: relative;
+    flex: 1; min-width: 348px; max-width: 470px;
+    height: min(calc(100vh - 20px), calc(100vw - 380px));
+    min-height: 420px;
+    background: var(--panel); border-radius: 3px; overflow: hidden;
+    box-shadow: 0 6px 24px rgba(0,0,0,0.45); position: relative;
   }
 
   .engine-head {
-    display: flex; align-items: center; gap: 10px;
+    display: flex; align-items: center; gap: 8px;
     padding: 8px 10px; background: var(--panel-head);
-    border-bottom: 1px solid var(--border);
-    min-height: 54px;
+    border-bottom: 1px solid var(--border); min-height: 54px;
   }
 
-  /* Engine analysis toggle switch */
   .switch {
-    position: relative; width: 42px; height: 24px;
-    border-radius: 14px; background: #4a4743; cursor: pointer;
-    flex-shrink: 0; transition: background 0.18s;
+    position: relative; width: 40px; height: 22px; border-radius: 14px;
+    background: #4a4743; cursor: pointer; flex-shrink: 0; transition: background 0.18s;
   }
   .switch.on { background: var(--green); }
   .switch-knob {
-    position: absolute; top: 2px; left: 2px;
-    width: 20px; height: 20px; border-radius: 50%;
-    background: #fff; display: flex; align-items: center; justify-content: center;
-    color: var(--green); font-size: 12px; font-weight: 900;
+    position: absolute; top: 2px; left: 2px; width: 18px; height: 18px;
+    border-radius: 50%; background: #fff; display: flex; align-items: center;
+    justify-content: center; color: var(--green); font-size: 11px; font-weight: 900;
     transition: transform 0.18s;
   }
   .switch.on .switch-knob { transform: translateX(18px); }
 
-  /* tabular-nums keeps numeric columns from jittering horizontally as search metrics update */
   .score-box {
-    font-size: 23px; font-weight: 700; color: var(--text-bright);
-    font-variant-numeric: tabular-nums; min-width: 56px;
-    letter-spacing: -0.3px;
+    font-size: 22px; font-weight: 700; color: var(--text-bright);
+    font-variant-numeric: tabular-nums; min-width: 54px; letter-spacing: -0.3px;
   }
-
-  .eng-meta {
-    display: flex; flex-direction: column; flex: 1; min-width: 0;
-  }
-  .eng-top-line {
-    display: flex; align-items: baseline; gap: 6px; font-size: 12.5px;
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  }
+  .eng-meta { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+  .eng-top-line { display: flex; align-items: baseline; gap: 6px; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .eng-name { color: var(--text-bright); font-weight: 600; }
   .eng-tag { color: var(--green); font-weight: 700; font-size: 11px; }
-  .eng-sub-line {
-    display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted);
-    margin-top: 1px; font-variant-numeric: tabular-nums;
-  }
+  .eng-sub-line { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); margin-top: 1px; font-variant-numeric: tabular-nums; }
   .mpv-btn {
     display: inline-flex; align-items: center; justify-content: center;
     width: 17px; height: 17px; border-radius: 3px; border: 1px solid #4e6378;
@@ -219,107 +188,103 @@
     cursor: pointer; padding: 0; line-height: 1;
   }
   .mpv-btn:hover { background: #3b5873; color: #fff; }
-  .badge-local {
-    background: var(--green); color: #fff; font-size: 10px;
-    font-weight: 800; padding: 1px 5px; border-radius: 3px; letter-spacing: 0.4px;
-  }
+  .badge-local { background: var(--green); color: #fff; font-size: 10px; font-weight: 800; padding: 1px 5px; border-radius: 3px; letter-spacing: 0.4px; }
 
   .icon-btn {
-    background: transparent; border: none; color: var(--muted);
-    cursor: pointer; padding: 6px; border-radius: 3px;
-    display: inline-flex; align-items: center; justify-content: center;
-    font-size: 16px;
+    background: transparent; border: none; color: var(--muted); cursor: pointer;
+    padding: 5px; border-radius: 3px; display: inline-flex; align-items: center; justify-content: center;
+    font-size: 15px;
   }
   .icon-btn:hover, .icon-btn.active { color: var(--text-bright); background: rgba(255,255,255,0.08); }
 
-  /* PV panel: scrollable compact rows for MultiPV engine lines */
-  .pv-list {
-    background: var(--panel-pv);
-    border-bottom: 1px solid var(--border);
-    max-height: 110px; overflow-y: auto;
-  }
-  .pv-row {
-    display: flex; align-items: baseline; gap: 8px;
-    padding: 5px 10px; font-size: 13px; line-height: 1.35;
-    border-bottom: 1px solid rgba(255,255,255,0.04);
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  }
-  .pv-score {
-    font-weight: 700; color: var(--text-bright);
-    min-width: 38px; font-variant-numeric: tabular-nums; font-size: 12.5px;
-  }
+  .pv-list { background: var(--panel-pv); border-bottom: 1px solid var(--border); max-height: 104px; overflow-y: auto; }
+  .pv-row { display: flex; align-items: baseline; gap: 8px; padding: 4px 10px; font-size: 12.5px; line-height: 1.35; border-bottom: 1px solid rgba(255,255,255,0.04); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pv-score { font-weight: 700; color: var(--text-bright); min-width: 38px; font-variant-numeric: tabular-nums; font-size: 12px; }
   .pv-moves { color: #d0ccc6; overflow: hidden; text-overflow: ellipsis; }
   .pv-tok { cursor: pointer; padding: 0 2px; border-radius: 2px; }
   .pv-tok:hover { background: rgba(255,255,255,0.12); color: #fff; }
 
-  /* Status ribbon (Play vs OpenMOR / game over / thinking), hidden until `.show` is toggled */
+  /* Game evaluation sparkline graph */
+  .eval-graph-wrap {
+    display: none; background: #1c1a18; border-bottom: 1px solid var(--border);
+    padding: 4px 8px;
+  }
+  .eval-graph-wrap.show { display: block; }
+  .eval-graph-svg { width: 100%; height: 52px; display: block; cursor: pointer; }
+
+  .review-summary {
+    display: none; padding: 5px 10px; font-size: 11.5px; background: #212529;
+    border-bottom: 1px solid var(--border); color: #d6d3ce;
+    justify-content: space-between; gap: 8px; font-variant-numeric: tabular-nums;
+  }
+  .review-summary.show { display: flex; }
+
   .status-bar {
     display: none; padding: 5px 10px; font-size: 12.5px;
     background: #2f2a22; color: #f0c975; border-bottom: 1px solid var(--border);
-    align-items: center; justify-content: space-between;
+    align-items: center; justify-content: space-between; gap: 8px;
   }
   .status-bar.show { display: flex; }
 
-  /* Move list table: 3-column CSS Grid (move number | White ply | Black ply) */
-  .moves-scroll {
-    flex: 1; overflow-y: auto; background: var(--panel);
-  }
-  .moves-grid {
-    display: grid; grid-template-columns: 44px 1fr 1fr;
-    font-size: 14px; font-variant-numeric: tabular-nums;
-  }
-  .mv-num {
-    background: #2b2926; color: var(--muted);
-    padding: 5px 6px; text-align: center;
-    border-bottom: 1px solid rgba(255,255,255,0.03);
-    font-size: 12.5px;
-  }
-  .mv-cell {
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 5px 10px; cursor: pointer;
-    color: var(--text-bright);
-    border-bottom: 1px solid rgba(255,255,255,0.03);
-    transition: background 0.1s;
-  }
+  /* Move list grid */
+  .moves-scroll { flex: 1; overflow-y: auto; background: var(--panel); }
+  .moves-grid { display: grid; grid-template-columns: 42px 1fr 1fr; font-size: 13.5px; font-variant-numeric: tabular-nums; }
+  .mv-num { background: #2b2926; color: var(--muted); padding: 5px 6px; text-align: center; border-bottom: 1px solid rgba(255,255,255,0.03); font-size: 12px; }
+  .mv-cell { display: flex; align-items: center; justify-content: space-between; padding: 5px 9px; cursor: pointer; color: var(--text-bright); border-bottom: 1px solid rgba(255,255,255,0.03); transition: background 0.1s; gap: 4px; }
   .mv-cell:hover { background: rgba(255,255,255,0.06); }
   .mv-cell.active { background: var(--blue-active); color: #fff; font-weight: 700; }
-  .mv-eval { font-size: 12px; opacity: 0.85; font-weight: 500; }
-  .mv-cell.active .mv-eval { color: #fff; opacity: 0.95; }
+  .mv-right { display: flex; align-items: center; gap: 4px; }
+  .mv-eval { font-size: 11.5px; opacity: 0.85; font-weight: 500; }
+  .mv-badge { font-size: 11px; font-weight: 800; padding: 0 3px; border-radius: 2px; }
+  .mv-badge.inaccuracy { color: #f6c945; }
+  .mv-badge.mistake { color: #f08a3b; }
+  .mv-badge.blunder { color: #ff5c5c; }
+  .mv-badge.best { color: #8ad643; }
+  .mv-cell.active .mv-eval, .mv-cell.active .mv-badge { color: #fff; }
 
-  /* Bottom navigation and mode-action bar */
+  /* Quick play action strip (Undo, Hint, Draw, Resign, Review, Export) */
+  .action-bar {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 4px 6px; background: #211f1c; border-top: 1px solid var(--border); gap: 3px;
+  }
+  .act-btn {
+    flex: 1; background: #2e2c29; border: 1px solid #3f3c37; color: #cfcbc4;
+    border-radius: 3px; padding: 4px 5px; font-size: 11.5px; font-weight: 600;
+    cursor: pointer; white-space: nowrap;
+  }
+  .act-btn:hover:not(:disabled) { background: #3e3b36; color: #fff; }
+  .act-btn:disabled { opacity: 0.42; cursor: default; }
+  .act-btn.danger:hover:not(:disabled) { background: #6b2626; border-color: #a33e3e; }
+
   .nav-bar {
     display: flex; align-items: center; justify-content: space-between;
-    padding: 4px 8px; background: var(--panel-head);
-    border-top: 1px solid var(--border); height: 42px;
+    padding: 4px 8px; background: var(--panel-head); border-top: 1px solid var(--border); height: 42px;
   }
-  .nav-group { display: flex; align-items: center; gap: 4px; }
+  .nav-group { display: flex; align-items: center; gap: 3px; }
   .nav-btn {
-    background: transparent; border: none; color: #a8a49e;
-    cursor: pointer; padding: 6px 10px; border-radius: 3px; font-size: 15px;
-    font-weight: 700;
+    background: transparent; border: none; color: #a8a49e; cursor: pointer;
+    padding: 6px 9px; border-radius: 3px; font-size: 15px; font-weight: 700;
   }
   .nav-btn:hover { color: #fff; background: rgba(255,255,255,0.08); }
   .nav-btn.active { color: #fff; background: var(--green); }
 
-  /* Floating settings popover anchored beneath the gear icon inside `.side-panel` */
+  /* Settings popover */
   .popover {
-    position: absolute; top: 54px; right: 8px; width: 290px;
+    position: absolute; top: 54px; right: 8px; width: 300px; max-height: calc(100% - 64px); overflow-y: auto;
     background: #2f2d29; border: 1px solid #4b4742; border-radius: 4px;
     box-shadow: 0 10px 30px rgba(0,0,0,0.65); padding: 12px; z-index: 30;
-    display: none; font-size: 13px;
+    display: none; font-size: 12.5px;
   }
   .popover.open { display: block; }
-  .pop-row {
-    display: flex; align-items: center; justify-content: space-between;
-    margin-bottom: 9px; gap: 8px;
-  }
+  .pop-sec { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); margin: 6px 0 6px 0; font-weight: 700; }
+  .pop-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; gap: 8px; }
   .pop-row label { color: var(--text-bright); }
   .pop-row input[type="number"], .pop-row select {
-    width: 82px; background: #1c1a18; color: #fff; border: 1px solid #4d4943;
-    border-radius: 3px; padding: 3px 6px; font-size: 12.5px;
+    width: 106px; background: #1c1a18; color: #fff; border: 1px solid #4d4943;
+    border-radius: 3px; padding: 3px 6px; font-size: 12px;
   }
 
-  /* Full-viewport modal dialog used for PGN/FEN import and random Tal games */
+  /* Modals */
   .modal-backdrop {
     position: fixed; inset: 0; background: rgba(0,0,0,0.65);
     display: none; align-items: center; justify-content: center; z-index: 100;
@@ -327,57 +292,93 @@
   .modal-backdrop.open { display: flex; }
   .modal-card {
     background: #2b2926; border: 1px solid #4b4742; border-radius: 5px;
-    width: 460px; max-width: 92vw; padding: 16px;
+    width: 480px; max-width: 94vw; padding: 16px;
     box-shadow: 0 12px 36px rgba(0,0,0,0.75);
   }
-  .modal-card h3 { margin: 0 0 10px 0; color: #fff; font-size: 16px; }
+  .modal-card h3 { margin: 0 0 12px 0; color: #fff; font-size: 16px; }
   .modal-card textarea {
-    width: 100%; height: 120px; background: #161512; color: #e8e8e8;
+    width: 100%; height: 112px; background: #161512; color: #e8e8e8;
     border: 1px solid #4b4742; border-radius: 3px; padding: 8px;
-    font-family: Consolas, monospace; font-size: 12.5px; resize: vertical;
+    font-family: Consolas, monospace; font-size: 12px; resize: vertical;
   }
-  .modal-actions {
-    display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; flex-wrap: wrap;
-  }
+  .modal-actions { display: flex; justify-content: flex-end; gap: 7px; margin-top: 12px; flex-wrap: wrap; }
   .btn {
-    padding: 6px 12px; border-radius: 3px; border: 1px solid #4b4742;
-    background: #3a3733; color: #eee; cursor: pointer; font-size: 13px; font-weight: 600;
+    padding: 6px 11px; border-radius: 3px; border: 1px solid #4b4742;
+    background: #3a3733; color: #eee; cursor: pointer; font-size: 12.5px; font-weight: 600;
   }
   .btn:hover { background: #4b4742; color: #fff; }
   .btn.primary { background: var(--blue-active); border-color: var(--blue-active); color: #fff; }
   .btn.tal { background: var(--green); border-color: var(--green); color: #fff; }
 
-  /* Promotion chooser overlay centered over the board while awaiting Q/R/B/N selection */
+  .tc-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 10px; }
+  .tc-btn {
+    padding: 7px 4px; background: #1e1c19; border: 1px solid #45423d; color: #d8d4ce;
+    border-radius: 3px; cursor: pointer; font-size: 12px; text-align: center; font-weight: 600;
+  }
+  .tc-btn small { display: block; color: var(--muted); font-weight: 500; font-size: 10px; margin-top: 1px; }
+  .tc-btn:hover { background: #33302b; }
+  .tc-btn.active { background: var(--blue-active); border-color: var(--blue-active); color: #fff; }
+  .tc-btn.active small { color: #e3f1ff; }
+
+  .side-pills { display: flex; gap: 6px; margin-bottom: 10px; }
+  .side-pill {
+    flex: 1; padding: 7px; background: #1e1c19; border: 1px solid #45423d; color: #d8d4ce;
+    border-radius: 3px; cursor: pointer; font-size: 12.5px; font-weight: 600; text-align: center;
+  }
+  .side-pill.active { background: var(--green); border-color: var(--green); color: #fff; }
+
   .promo-overlay {
     position: absolute; inset: 0; background: rgba(0,0,0,0.55);
     display: none; align-items: center; justify-content: center; z-index: 20;
   }
   .promo-overlay.open { display: flex; }
-  .promo-box {
-    display: flex; gap: 6px; background: #2b2926; padding: 8px;
-    border-radius: 5px; border: 1px solid #555;
-  }
-  .promo-opt {
-    width: 56px; height: 56px; background: var(--light-sq);
-    border-radius: 4px; cursor: pointer; display: flex; align-items: center; justify-content: center;
-  }
+  .promo-box { display: flex; gap: 6px; background: #2b2926; padding: 8px; border-radius: 5px; border: 1px solid #555; }
+  .promo-opt { width: 56px; height: 56px; background: var(--light-sq); border-radius: 4px; cursor: pointer; display: flex; align-items: center; justify-content: center; }
   .promo-opt:hover { background: #d5e88b; }
   .promo-opt img { width: 88%; height: 88%; }
+
+  .inline-row { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 12.5px; }
+  .inline-row label { min-width: 110px; color: var(--text-bright); }
+  .inline-row input, .inline-row select {
+    flex: 1; background: #161512; color: #eee; border: 1px solid #4b4742;
+    border-radius: 3px; padding: 4px 6px; font-size: 12.5px;
+  }
 </style>
 </head>
-<body>
+<body data-theme="wood">
 <div class="app">
-  <!-- Square Chessboard: fixed 800x800 SVG coordinate space aligns 100 units per square -->
-  <div class="board-wrap" id="board-wrap">
-    <div class="board-grid" id="board-grid"></div>
-    <svg class="arrows" id="arrow-layer" viewBox="0 0 800 800"></svg>
-    <!-- Populated dynamically with Q/R/B/N choices when a pawn reaches the last rank -->
-    <div class="promo-overlay" id="promo-overlay">
-      <div class="promo-box" id="promo-box"></div>
+  <!-- Left column: Top player bar, square board, bottom player bar -->
+  <div class="board-col">
+    <div class="player-bar" id="top-player-bar">
+      <div class="player-left">
+        <span class="turn-dot"></span>
+        <span class="player-name" id="top-player-name">Black</span>
+        <span class="captured-row" id="top-captured"></span>
+        <span class="mat-diff" id="top-mat-diff"></span>
+      </div>
+      <div class="clock hidden" id="top-clock">05:00</div>
+    </div>
+
+    <div class="board-wrap" id="board-wrap">
+      <div class="board-grid" id="board-grid"></div>
+      <svg class="arrows" id="arrow-layer" viewBox="0 0 800 800"></svg>
+      <div class="promo-overlay" id="promo-overlay">
+        <div class="promo-box" id="promo-box"></div>
+      </div>
+    </div>
+
+    <div class="player-bar" id="bot-player-bar">
+      <div class="player-left">
+        <span class="turn-dot"></span>
+        <span class="player-name" id="bot-player-name">White</span>
+        <span class="captured-row" id="bot-captured"></span>
+        <span class="mat-diff" id="bot-mat-diff"></span>
+      </div>
+      <div class="clock hidden" id="bot-clock">05:00</div>
     </div>
   </div>
 
-  <!-- Vertical Eval Bar: eighth-height guide ticks plus an orange midpoint marker -->
+  <!-- Vertical evaluation bar -->
   <div class="eval-bar" id="eval-bar" title="Evaluation (White advantage rises)">
     <div class="eval-fill" id="eval-fill"></div>
     <div class="eval-tick" style="top:12.5%"></div>
@@ -389,18 +390,17 @@
     <div class="eval-tick" style="top:87.5%"></div>
   </div>
 
-  <!-- Analysis / Move List Panel -->
+  <!-- Right analysis & controls panel -->
   <div class="side-panel">
-    <!-- Engine Header: analysis switch, live eval, NPS/depth metadata, arrows & settings toggles -->
     <div class="engine-head">
-      <div class="switch on" id="eng-switch" title="Toggle OpenMOR infinite analysis (Space)">
+      <div class="switch on" id="eng-switch" title="Toggle infinite analysis (Space)">
         <div class="switch-knob" id="eng-knob">&#10003;</div>
       </div>
       <div class="score-box" id="eval-score">0.0</div>
       <div class="eng-meta">
         <div class="eng-top-line">
           <span class="eng-name">OpenMOR</span>
-          <span class="muted">NNUE</span>
+          <span class="muted" id="eng-backend">NNUE</span>
           <span class="eng-tag" id="eng-nps"></span>
         </div>
         <div class="eng-sub-line">
@@ -410,52 +410,78 @@
         </div>
       </div>
       <button class="icon-btn active" id="arrow-toggle" title="Show/hide best move arrows">&#9678;</button>
-      <button class="icon-btn" id="settings-toggle" title="OpenMOR &amp; Play Settings">&#9881;</button>
+      <button class="icon-btn active" id="sound-toggle" title="Toggle sound effects">&#128266;</button>
+      <button class="icon-btn" id="settings-toggle" title="Engine &amp; Display Settings">&#9881;</button>
     </div>
 
-    <!-- Settings Popover: UCI engine options plus Play vs OpenMOR side and movetime -->
+    <!-- Settings Popover -->
     <div class="popover" id="settings-popover">
+      <div class="pop-sec">Engine</div>
       <div class="pop-row"><label>Threads (Lazy SMP)</label><input type="number" id="opt-threads" min="1" max="16" value="4"></div>
       <div class="pop-row"><label>Hash (MB)</label><input type="number" id="opt-hash" min="16" max="2048" step="16" value="128"></div>
       <div class="pop-row"><label>PV Lines (MultiPV)</label><input type="number" id="opt-mpv" min="1" max="5" value="1"></div>
       <div class="pop-row"><label>TalMode (Aggressive)</label><input type="checkbox" id="opt-tal" checked></div>
+      <div class="pop-row"><label>Use NNUE</label><input type="checkbox" id="opt-nnue" checked></div>
       <div class="pop-row"><label>Contempt (cp)</label><input type="number" id="opt-contempt" min="0" max="150" value="34"></div>
+      <div class="pop-row"><label>SharpTiebreak (cp)</label><input type="number" id="opt-sharp" min="0" max="80" value="22"></div>
       <div class="pop-row"><label>DarkForestMax (cp)</label><input type="number" id="opt-df" min="0" max="60" value="34"></div>
-      <hr style="border:0;border-top:1px solid #444;margin:8px 0">
-      <div class="pop-row"><label>Play vs OpenMOR</label>
-        <select id="play-side">
-          <option value="off">Analysis Only</option>
-          <option value="b">Engine plays Black</option>
-          <option value="w">Engine plays White</option>
+
+      <div class="pop-sec">Board &amp; UI</div>
+      <div class="pop-row"><label>Board Theme</label>
+        <select id="ui-theme">
+          <option value="wood">Classic Wood</option>
+          <option value="green">Tournament Green</option>
+          <option value="blue">Ice Blue</option>
+          <option value="slate">Dark Slate</option>
         </select>
       </div>
-      <div class="pop-row"><label>Engine Movetime (ms)</label><input type="number" id="play-ms" min="100" max="15000" step="100" value="800"></div>
+      <div class="pop-row"><label>Show Coordinates</label><input type="checkbox" id="ui-coords" checked></div>
+      <div class="pop-row"><label>Show Eval Graph</label><input type="checkbox" id="ui-graph" checked></div>
+      <div class="pop-row"><label>Sound Effects</label><input type="checkbox" id="ui-sound" checked></div>
       <div style="display:flex;gap:6px;justify-content:flex-end;margin-top:8px">
         <button class="btn primary" id="apply-opts">Apply</button>
       </div>
     </div>
 
-    <!-- PV Lines -->
+    <!-- Live MultiPV lines -->
     <div class="pv-list" id="pv-list">
       <div class="pv-row"><span class="pv-moves" style="color:var(--muted)">Waiting for OpenMOR...</span></div>
     </div>
 
-    <!-- Status Bar -->
+    <!-- Status ribbon (active game / thinking / review progress / result) -->
     <div class="status-bar" id="status-bar">
       <span id="status-text"></span>
-      <button class="btn" style="padding:2px 8px;font-size:11.5px" id="status-reset">New Game</button>
+      <button class="btn" style="padding:2px 8px;font-size:11.5px" id="status-action">New Game</button>
     </div>
 
-    <!-- Move List Grid -->
+    <!-- Automated Game Review Summary -->
+    <div class="review-summary" id="review-summary"></div>
+
+    <!-- Clickable SVG Evaluation Graph -->
+    <div class="eval-graph-wrap" id="eval-graph-wrap">
+      <svg class="eval-graph-svg" id="eval-graph" viewBox="0 0 400 52" preserveAspectRatio="none"></svg>
+    </div>
+
+    <!-- Scrollable move list table -->
     <div class="moves-scroll" id="moves-scroll">
       <div class="moves-grid" id="moves-grid"></div>
     </div>
 
-    <!-- Bottom Controls: load/play/flip actions on left, ply navigation on right -->
+    <!-- Play & Study action strip -->
+    <div class="action-bar">
+      <button class="act-btn" id="btn-undo" title="Take back move (Z)">&#8630; Undo</button>
+      <button class="act-btn" id="btn-hint" title="Show best move hint (H)">&#128161; Hint</button>
+      <button class="act-btn" id="btn-draw" title="Offer draw or claim threefold/50-move">&#189; Draw</button>
+      <button class="act-btn danger" id="btn-resign" title="Resign current game">&#9873; Resign</button>
+      <button class="act-btn" id="btn-review" title="Analyze every move for blunders/mistakes">&#128269; Review</button>
+      <button class="act-btn" id="btn-export" title="Copy / export PGN">&#8681; PGN</button>
+    </div>
+
+    <!-- Bottom navigation bar -->
     <div class="nav-bar">
       <div class="nav-group">
-        <button class="nav-btn" id="btn-load" title="Load FEN / PGN or Tal Game">&#128214;</button>
-        <button class="nav-btn" id="btn-play" title="Toggle Play vs OpenMOR (Engine replies)">&#9876;</button>
+        <button class="nav-btn" id="btn-load" title="Load FEN / PGN or Attacking Master Game">&#128214;</button>
+        <button class="nav-btn" id="btn-play" title="Play vs OpenMOR &amp; Time Controls (N)">&#9876;</button>
         <button class="nav-btn" id="btn-flip" title="Flip Board (F)">&#8645;</button>
       </div>
       <div class="nav-group">
@@ -468,79 +494,189 @@
   </div>
 </div>
 
-<!-- Drag Ghost: hidden off-flow image positioned over the cursor during piece drags -->
 <img id="drag-ghost" alt="">
 
-<!-- Load FEN / PGN / Tal Game Modal -->
+<!-- Play vs OpenMOR / Time Control Modal -->
+<div class="modal-backdrop" id="play-modal">
+  <div class="modal-card">
+    <h3>Play vs OpenMOR — Game &amp; Clock Setup</h3>
+    <div style="font-size:12px;color:var(--muted);margin-bottom:6px">Choose your side</div>
+    <div class="side-pills" id="side-pills">
+      <button class="side-pill active" data-side="w">White</button>
+      <button class="side-pill" data-side="random">Random</button>
+      <button class="side-pill" data-side="b">Black</button>
+      <button class="side-pill" data-side="off">Analysis Only</button>
+    </div>
+
+    <div style="font-size:12px;color:var(--muted);margin-bottom:6px">Time control</div>
+    <div class="tc-grid" id="tc-grid">
+      <button class="tc-btn" data-tc="1+0">1+0<small>Bullet</small></button>
+      <button class="tc-btn" data-tc="2+1">2+1<small>Bullet</small></button>
+      <button class="tc-btn" data-tc="3+0">3+0<small>Blitz</small></button>
+      <button class="tc-btn" data-tc="3+2">3+2<small>Blitz</small></button>
+      <button class="tc-btn" data-tc="5+0">5+0<small>Blitz</small></button>
+      <button class="tc-btn active" data-tc="5+3">5+3<small>Blitz</small></button>
+      <button class="tc-btn" data-tc="10+0">10+0<small>Rapid</small></button>
+      <button class="tc-btn" data-tc="10+5">10+5<small>Rapid</small></button>
+      <button class="tc-btn" data-tc="15+10">15+10<small>Rapid</small></button>
+      <button class="tc-btn" data-tc="30+0">30+0<small>Classical</small></button>
+      <button class="tc-btn" data-tc="movetime">Fixed<small>ms / move</small></button>
+      <button class="tc-btn" data-tc="untimed">Untimed<small>Casual</small></button>
+    </div>
+
+    <div class="inline-row" id="row-custom-clock">
+      <label>Base (min : sec)</label>
+      <input type="number" id="tc-base-min" min="0" max="180" value="5">
+      <input type="number" id="tc-base-sec" min="0" max="59" value="0">
+    </div>
+    <div class="inline-row" id="row-custom-inc">
+      <label>Increment (sec)</label>
+      <input type="number" id="tc-inc-sec" min="0" max="120" value="3">
+    </div>
+    <div class="inline-row" id="row-movetime" style="display:none">
+      <label>Movetime (ms)</label>
+      <input type="number" id="tc-movetime-ms" min="100" max="30000" step="100" value="800">
+    </div>
+    <div class="inline-row">
+      <label>Start Position</label>
+      <select id="tc-start-pos">
+        <option value="startpos">Standard starting position</option>
+        <option value="current">Current board position</option>
+      </select>
+    </div>
+
+    <div class="modal-actions">
+      <button class="btn" id="btn-cancel-play">Cancel</button>
+      <button class="btn primary" id="btn-start-play">Start Game</button>
+    </div>
+  </div>
+</div>
+
+<!-- Load FEN / PGN / Historical Master Games Modal -->
 <div class="modal-backdrop" id="load-modal">
   <div class="modal-card">
-    <h3>Load Position, PGN, or Study a Mikhail Tal Game</h3>
+    <h3>Load Position, PGN, or Study an Attacking Master</h3>
     <textarea id="pgn-input" placeholder="Paste any FEN or PGN here..."></textarea>
-    <div style="margin-top:8px;font-size:12px;color:var(--muted)" id="fen-display"></div>
+    <div class="inline-row" style="margin-top:8px">
+      <label>Upload .pgn file</label>
+      <input type="file" id="pgn-file" accept=".pgn,.txt">
+    </div>
+    <div class="inline-row">
+      <label>Master Archive</label>
+      <select id="master-select"><option value="random">Any Attacking Master</option></select>
+      <button class="btn tal" id="btn-master-game" style="flex-shrink:0">Load Game</button>
+    </div>
+    <div style="margin-top:6px;font-size:11.5px;color:var(--muted);word-break:break-all" id="fen-display"></div>
     <div class="modal-actions">
       <button class="btn" id="btn-copy-fen">Copy FEN</button>
       <button class="btn" id="btn-reset-pos">Startpos</button>
-      <button class="btn tal" id="btn-tal-game">Load Tal Game</button>
       <button class="btn" id="btn-cancel-load">Close</button>
       <button class="btn primary" id="btn-apply-load">Load</button>
     </div>
   </div>
 </div>
 
+<!-- Export PGN Modal -->
+<div class="modal-backdrop" id="export-modal">
+  <div class="modal-card">
+    <h3>Export Game PGN</h3>
+    <textarea id="export-pgn-text" readonly></textarea>
+    <div class="modal-actions">
+      <button class="btn" id="btn-close-export">Close</button>
+      <button class="btn" id="btn-download-pgn">Download .pgn</button>
+      <button class="btn primary" id="btn-copy-pgn">Copy PGN</button>
+    </div>
+  </div>
+</div>
+
 <script>
-// Wrap the entire client app in an IIFE so helper functions and state do not leak onto `window`.
 (() => {
   const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
-  // Map ASCII SAN piece prefixes to Unicode figurine glyphs (pawns and castling stay unchanged).
   const FIGURINE = { K: "♔", Q: "♕", R: "♖", B: "♗", N: "♘" };
+  const CAP_GLYPH_B = { Q: "♛", R: "♜", B: "♝", N: "♞", P: "♟" };
+  const CAP_GLYPH_W = { Q: "♕", R: "♖", B: "♗", N: "♘", P: "♙" };
+  const BADGE_MAP = { inaccuracy: "?!", mistake: "?", blunder: "??", best: "★" };
 
-  /*
-   * Single client-side state store:
-   * - startFen / history / cursor: game timeline (`cursor === -1` displays `startFen`).
-   * - flipped / engineEnabled / showArrows: view and analysis toggles.
-   * - playSide / playMs / engineThinking: Play-vs-OpenMOR session state.
-   * - legalMap / turn / inCheck / kingSq / gameOver / outcomeText: server-validated position summary.
-   * - selectedSq / userMarks / userArrows: transient selection and right-click board annotations.
-   * - lines / depth / nps: latest live SSE analysis snapshot matching `currentFen()`.
-   * - options: UCI engine parameters sent to `/api/analyze` and `/api/engine_move`.
-   *   (`SharpTiebreak` has no popover input yet, so it keeps its default and passes through.)
-   */
+  // Persistent display preferences saved to localStorage between sessions.
+  const PREFS_KEY = "openmor_gui_prefs";
+  function loadPrefs() {
+    try { return JSON.parse(localStorage.getItem(PREFS_KEY) || "{}"); } catch (_) { return {}; }
+  }
+  function savePrefs(p) {
+    try { localStorage.setItem(PREFS_KEY, JSON.stringify(p)); } catch (_) {}
+  }
+  const prefs = loadPrefs();
+
+  // Single authoritative client-side state object.
   const state = {
     startFen: START_FEN,
-    history: [],        // [{uci, san, fen, move_num, white, evalText, whiteCp, whiteMate}]
-    cursor: -1,         // -1 = startFen, >=0 = index in history
+    history: [],        // [{uci, san, fen, move_num, white, evalText, whiteCp, whiteMate, label}]
+    startEval: null,    // {white_cp, white_mate, score_text}
+    headers: {},
+    cursor: -1,
     flipped: false,
     engineEnabled: true,
     showArrows: true,
-    playSide: "off",    // "off" | "w" | "b"
+    hintArrow: null,    // {from, to} temporary golden hint arrow cleared on next move/click
+
+    // Play-vs-OpenMOR & chess clock state
+    playSide: "off",    // "off" | "w" | "b" (side played by OpenMOR)
+    tcMode: "clock",    // "clock" | "movetime" | "untimed"
+    baseMs: 5 * 60 * 1000,
+    incMs: 3000,
     playMs: 800,
+    wTimeMs: 5 * 60 * 1000,
+    bTimeMs: 5 * 60 * 1000,
+    clockActive: false,
+    clockLastTick: 0,
+    clockStartedOnce: false,
+    timeoutResult: "",
+    resignedResult: "",
+    agreedDraw: false,
     engineThinking: false,
-    legalMap: {},       // { fromSq: [{to, uci, promo, capture}, ...] } from /api/state
+    reviewRunning: false,
+    reviewProgress: "",
+
+    // Server-validated position summary
+    legalMap: {},
     turn: "w",
     inCheck: false,
     kingSq: "",
     gameOver: false,
     outcomeText: "",
+    resultCode: "*",
+    canClaimDraw: false,
+    drawReason: "",
+    captured: { w: [], b: [] },
+    materialDiff: 0,
+
+    // Transient UI interactions
     selectedSq: null,
-    userMarks: new Map(), // sq -> color string (right-click circle highlights)
-    userArrows: [],       // [{from, to, color}] (right-drag annotation arrows)
-    lines: {},            // { "1": {score_text, white_cp, white_mate, pv, best_uci, ...}, ... }
+    userMarks: new Map(),
+    userArrows: [],
+    lines: {},
     depth: 0,
     nps: 0,
+
+    // Engine & UI configuration
     options: {
       Threads: 4,
       Hash: 128,
       MultiPV: 1,
       TalMode: true,
+      UseNNUE: true,
       Contempt: 34,
       SharpTiebreak: 22,
       DarkForestMax: 34,
     },
+    theme: prefs.theme || "wood",
+    showCoords: prefs.showCoords !== undefined ? prefs.showCoords : true,
+    showGraph: prefs.showGraph !== undefined ? prefs.showGraph : true,
+    soundOn: prefs.soundOn !== undefined ? prefs.soundOn : true,
   };
 
-  // Cache DOM references once at startup to avoid repeated document lookups during SSE updates.
+  // Cached DOM references.
   const els = {
-    boardWrap: document.getElementById("board-wrap"),
     boardGrid: document.getElementById("board-grid"),
     arrowLayer: document.getElementById("arrow-layer"),
     evalBar: document.getElementById("eval-bar"),
@@ -548,74 +684,149 @@
     evalScore: document.getElementById("eval-score"),
     engSwitch: document.getElementById("eng-switch"),
     engKnob: document.getElementById("eng-knob"),
+    engBackend: document.getElementById("eng-backend"),
     engNps: document.getElementById("eng-nps"),
     engDepth: document.getElementById("eng-depth"),
     engBadge: document.getElementById("eng-badge"),
     mpvToggle: document.getElementById("mpv-toggle"),
     arrowToggle: document.getElementById("arrow-toggle"),
+    soundToggle: document.getElementById("sound-toggle"),
     settingsToggle: document.getElementById("settings-toggle"),
     settingsPop: document.getElementById("settings-popover"),
     pvList: document.getElementById("pv-list"),
+    evalGraphWrap: document.getElementById("eval-graph-wrap"),
+    evalGraph: document.getElementById("eval-graph"),
+    reviewSummary: document.getElementById("review-summary"),
     movesGrid: document.getElementById("moves-grid"),
-    movesScroll: document.getElementById("moves-scroll"),
     statusBar: document.getElementById("status-bar"),
     statusText: document.getElementById("status-text"),
+    statusAction: document.getElementById("status-action"),
     dragGhost: document.getElementById("drag-ghost"),
     promoOverlay: document.getElementById("promo-overlay"),
     promoBox: document.getElementById("promo-box"),
+    btnPlay: document.getElementById("btn-play"),
+    topBar: document.getElementById("top-player-bar"),
+    botBar: document.getElementById("bot-player-bar"),
+    topName: document.getElementById("top-player-name"),
+    botName: document.getElementById("bot-player-name"),
+    topCap: document.getElementById("top-captured"),
+    botCap: document.getElementById("bot-captured"),
+    topMat: document.getElementById("top-mat-diff"),
+    botMat: document.getElementById("bot-mat-diff"),
+    topClock: document.getElementById("top-clock"),
+    botClock: document.getElementById("bot-clock"),
+    playModal: document.getElementById("play-modal"),
     loadModal: document.getElementById("load-modal"),
+    exportModal: document.getElementById("export-modal"),
     pgnInput: document.getElementById("pgn-input"),
     fenDisplay: document.getElementById("fen-display"),
-    btnPlay: document.getElementById("btn-play"),
+    masterSelect: document.getElementById("master-select"),
+    exportText: document.getElementById("export-pgn-text"),
   };
 
-  // Return the FEN currently shown on the board (either initial position or active ply).
+  // --- Synthesized Web Audio sound effects (zero external audio files needed) ---
+  let audioCtx = null;
+  function playTone(freq, dur, type = "triangle", gainVal = 0.08, delay = 0) {
+    if (!state.soundOn) return;
+    try {
+      audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+      const now = audioCtx.currentTime + delay;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, now);
+      gain.gain.setValueAtTime(gainVal, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(now);
+      osc.stop(now + dur);
+    } catch (_) {}
+  }
+  function playMoveSound(info) {
+    if (info.game_over) {
+      playTone(392, 0.16, "triangle", 0.08, 0);
+      playTone(523, 0.24, "triangle", 0.08, 0.10);
+      return;
+    }
+    if (info.in_check) {
+      playTone(620, 0.11, "sine", 0.09, 0);
+      playTone(840, 0.09, "sine", 0.05, 0.05);
+    } else if (info.is_capture) {
+      playTone(165, 0.085, "triangle", 0.12, 0);
+    } else if (info.is_castle) {
+      playTone(230, 0.06, "triangle", 0.08, 0);
+      playTone(290, 0.06, "triangle", 0.08, 0.08);
+    } else if (info.is_promo) {
+      playTone(440, 0.09, "sine", 0.08, 0);
+      playTone(660, 0.14, "sine", 0.08, 0.07);
+    } else {
+      playTone(260, 0.055, "triangle", 0.07, 0);
+    }
+  }
+
+  // --- Formatting & Coordinate Helpers ---
   function currentFen() {
     return state.cursor >= 0 ? state.history[state.cursor].fen : state.startFen;
   }
-
-  // Return the UCI string of the move that led to the active ply, used to highlight origin/target squares.
+  function activeMovesUci() {
+    return state.cursor >= 0 ? state.history.slice(0, state.cursor + 1).map((m) => m.uci) : [];
+  }
   function lastMove() {
     return state.cursor >= 0 ? state.history[state.cursor].uci : "";
   }
+  function isTerminal() {
+    return Boolean(state.gameOver || state.timeoutResult || state.resignedResult || state.agreedDraw);
+  }
+  function currentResultCode() {
+    if (state.timeoutResult) return state.timeoutResult.split(" ")[0];
+    if (state.resignedResult) return state.resignedResult.split(" ")[0];
+    if (state.agreedDraw) return "1/2-1/2";
+    return state.resultCode || "*";
+  }
+  function formatClock(ms) {
+    const clamped = Math.max(0, ms);
+    const totalSec = clamped / 1000;
+    const mins = Math.floor(totalSec / 60);
+    const secs = Math.floor(totalSec % 60);
+    if (clamped < 20000) {
+      const tenths = Math.floor((clamped % 1000) / 100);
+      return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}.${tenths}`;
+    }
+    return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
+  function formatTimeControlLabel() {
+    if (state.tcMode === "untimed") return "Untimed";
+    if (state.tcMode === "movetime") return `${state.playMs}ms/move`;
+    const mins = Math.floor(state.baseMs / 60000);
+    const secs = Math.floor((state.baseMs % 60000) / 1000);
+    const baseStr = secs > 0 ? `${mins}m${secs}s` : `${mins}`;
+    return `${baseStr}+${Math.round(state.incMs / 1000)}`;
+  }
 
-  // Parse the piece-placement field (field 0) of a FEN string into `{ square: "wP" | "bK" | ... }`.
   function fenToPieces(fen) {
-    const placement = fen.split(" ")[0];
-    // Ranks appear from rank 8 (r = 0) down to rank 1 (r = 7).
-    const ranks = placement.split("/");
+    const ranks = fen.split(" ")[0].split("/");
     const map = {};
     const files = "abcdefgh";
     for (let r = 0; r < 8; r++) {
       let f = 0;
       for (const ch of ranks[r]) {
-        // Digits 1..8 encode runs of consecutive empty squares.
-        if (ch >= "1" && ch <= "8") {
-          f += parseInt(ch, 10);
-        } else {
-          // Uppercase letters are White pieces; lowercase letters are Black pieces.
-          const color = ch === ch.toUpperCase() ? "w" : "b";
-          const pt = ch.toUpperCase();
-          const sq = files[f] + (8 - r);
-          map[sq] = color + pt;
+        if (ch >= "1" && ch <= "8") f += parseInt(ch, 10);
+        else {
+          map[files[f] + (8 - r)] = (ch === ch.toUpperCase() ? "w" : "b") + ch.toUpperCase();
           f++;
         }
       }
     }
     return map;
   }
-
-  // Convert algebraic square name (e.g. "e4") to its center inside the 800x800 SVG viewBox.
-  // Each square spans 100x100 logical units; orientation mirrors both axes when `state.flipped` is true.
   function sqToCoords(sq) {
     const fi = "abcdefgh".indexOf(sq[0]);
-    const ri = parseInt(sq[1], 10) - 1; // 0..7 bottom-to-top
+    const ri = parseInt(sq[1], 10) - 1;
     const col = state.flipped ? 7 - fi : fi;
     const row = state.flipped ? ri : 7 - ri;
     return { x: col * 100 + 50, y: row * 100 + 50 };
   }
-
-  // Inverse of `sqToCoords`: hit-test viewport pointer coordinates onto an algebraic square or null.
   function clientToSq(clientX, clientY) {
     const rect = els.boardGrid.getBoundingClientRect();
     const rx = (clientX - rect.left) / rect.width;
@@ -627,33 +838,104 @@
     const ri = state.flipped ? row : 7 - row;
     return "abcdefgh"[fi] + (ri + 1);
   }
-
-  // Replace only a leading piece letter (K/Q/R/B/N) with its figurine glyph.
   function addFigurine(san) {
     if (!san) return "";
-    const first = san[0];
-    if (FIGURINE[first]) return FIGURINE[first] + san.slice(1);
-    return san;
+    return FIGURINE[san[0]] ? FIGURINE[san[0]] + san.slice(1) : san;
   }
-
-  // Map a White-perspective eval to the eval bar's white fill percentage (0..100).
-  // Forced mates snap to 100% (White mates) or 0% (Black mates).
-  // Centipawns use a logistic curve: winProb = 2 / (1 + exp(-0.00368208 * cp)) - 1 in (-1, 1),
-  // shifted to [0, 100] and clamped to [4, 96] so the losing side always retains a visible sliver.
   function whitePctFromEval(whiteCp, whiteMate) {
-    if (whiteMate !== null && whiteMate !== undefined) {
-      return whiteMate > 0 ? 100 : 0;
-    }
+    if (whiteMate !== null && whiteMate !== undefined) return whiteMate > 0 ? 100 : 0;
     if (whiteCp === null || whiteCp === undefined) return 50;
     const winProb = 2 / (1 + Math.exp(-0.00368208 * whiteCp)) - 1;
     return Math.max(4, Math.min(96, 50 + 50 * winProb));
   }
 
-  // Rebuild the 64 square cells in screen order (top-left row=0,col=0 to bottom-right row=7,col=7)
-  // and refresh highlights, edge coordinates, piece images, legal-move markers, and SVG overlays.
+  // --- Display preferences sync ---
+  function applyUiPrefs() {
+    document.body.dataset.theme = state.theme;
+    document.body.classList.toggle("hide-coords", !state.showCoords);
+    els.soundToggle.classList.toggle("active", state.soundOn);
+    els.soundToggle.innerHTML = state.soundOn ? "&#128266;" : "&#128263;";
+    document.getElementById("ui-theme").value = state.theme;
+    document.getElementById("ui-coords").checked = state.showCoords;
+    document.getElementById("ui-graph").checked = state.showGraph;
+    document.getElementById("ui-sound").checked = state.soundOn;
+    savePrefs({
+      theme: state.theme,
+      showCoords: state.showCoords,
+      showGraph: state.showGraph,
+      soundOn: state.soundOn,
+    });
+    renderEvalGraph();
+  }
+
+  // --- Player Bars, Captured Pieces & Live Clocks ---
+  function sideLabel(color) {
+    if (state.playSide === color) return `OpenMOR (${color === "w" ? "White" : "Black"})`;
+    if (state.playSide !== "off") return `You (${color === "w" ? "White" : "Black"})`;
+    const hdrName = color === "w" ? state.headers.White : state.headers.Black;
+    return hdrName || (color === "w" ? "White" : "Black");
+  }
+  function renderPlayerBars() {
+    const topColor = state.flipped ? "w" : "b";
+    const botColor = state.flipped ? "b" : "w";
+    const showClock = state.playSide !== "off" && state.tcMode === "clock";
+
+    function fillBar(barEl, nameEl, capEl, matEl, clkEl, color) {
+      nameEl.textContent = sideLabel(color);
+      barEl.classList.toggle("active", !isTerminal() && state.turn === color);
+      const caps = state.captured[color] || [];
+      const glyphs = color === "w" ? CAP_GLYPH_B : CAP_GLYPH_W;
+      capEl.textContent = caps.map((p) => glyphs[p] || "").join("");
+      const adv = color === "w" ? state.materialDiff : -state.materialDiff;
+      matEl.textContent = adv > 0 ? `+${adv}` : "";
+
+      clkEl.classList.toggle("hidden", !showClock);
+      if (showClock) {
+        const ms = color === "w" ? state.wTimeMs : state.bTimeMs;
+        clkEl.textContent = formatClock(ms);
+        const running = state.clockActive && state.clockStartedOnce && !isTerminal() && state.turn === color;
+        clkEl.classList.toggle("running", running);
+        clkEl.classList.toggle("low", running && ms < 20000 && ms >= 10000);
+        clkEl.classList.toggle("critical", ms < 10000 && (running || ms === 0));
+      }
+    }
+
+    fillBar(els.topBar, els.topName, els.topCap, els.topMat, els.topClock, topColor);
+    fillBar(els.botBar, els.botName, els.botCap, els.botMat, els.botClock, botColor);
+  }
+
+  // Smooth 100 ms UI ticker driving live countdowns and automatic flag-fall forfeits.
+  setInterval(() => {
+    if (!state.clockActive || !state.clockStartedOnce || state.tcMode !== "clock" || isTerminal()) return;
+    if (state.playSide === "off") return;
+    const now = performance.now();
+    const dt = now - state.clockLastTick;
+    state.clockLastTick = now;
+    if (state.turn === "w") {
+      state.wTimeMs = Math.max(0, state.wTimeMs - dt);
+      if (state.wTimeMs <= 0) {
+        state.timeoutResult = "0-1 (White flagged on time)";
+        state.clockActive = false;
+        api("/api/stop", {});
+        playMoveSound({ game_over: true });
+        renderStatus();
+      }
+    } else {
+      state.bTimeMs = Math.max(0, state.bTimeMs - dt);
+      if (state.bTimeMs <= 0) {
+        state.timeoutResult = "1-0 (Black flagged on time)";
+        state.clockActive = false;
+        api("/api/stop", {});
+        playMoveSound({ game_over: true });
+        renderStatus();
+      }
+    }
+    renderPlayerBars();
+  }, 100);
+
+  // --- Board & Arrow Rendering ---
   function renderBoard() {
-    const fen = currentFen();
-    const pieces = fenToPieces(fen);
+    const pieces = fenToPieces(currentFen());
     const lm = lastMove();
     const lmFrom = lm ? lm.slice(0, 2) : "";
     const lmTo = lm ? lm.slice(2, 4) : "";
@@ -665,22 +947,18 @@
     const files = "abcdefgh";
     for (let row = 0; row < 8; row++) {
       for (let col = 0; col < 8; col++) {
-        // Flip both file and rank indices when viewing from Black's side.
         const fi = state.flipped ? 7 - col : col;
         const ri = state.flipped ? row : 7 - row;
         const sq = files[fi] + (ri + 1);
-        // a1 is (0, 0) -> even -> dark square; odd sums are light squares.
         const isLight = (fi + ri) % 2 === 1;
 
         const div = document.createElement("div");
         div.className = "sq " + (isLight ? "light" : "dark");
         div.dataset.sq = sq;
-
         if (sq === state.selectedSq) div.classList.add("selected");
         else if (sq === lmFrom || sq === lmTo) div.classList.add("last");
         if (state.inCheck && sq === state.kingSq) div.classList.add("in-check");
 
-        // Coordinates inside edge squares like Lichess (ranks on right column, files on bottom row).
         if (col === 7) {
           const rSpan = document.createElement("span");
           rSpan.className = "coord-rank";
@@ -693,30 +971,24 @@
           fSpan.textContent = files[fi];
           div.appendChild(fSpan);
         }
-
         if (pieces[sq]) {
           const img = document.createElement("img");
           img.className = "piece-img";
           img.src = `/pieces/${pieces[sq]}.svg`;
-          // Disable native browser ghost dragging so custom pointer drag logic handles movement.
           img.draggable = false;
           div.appendChild(img);
         }
-
         if (targetMap[sq]) {
           const marker = document.createElement("div");
           marker.className = targetMap[sq].capture ? "legal-cap" : "legal-dot";
           div.appendChild(marker);
         }
-
         els.boardGrid.appendChild(div);
       }
     }
     renderArrows();
   }
 
-  // Draw one vector arrow inside the 800x800 SVG overlay using unit-vector geometry.
-  // Note: SVG elements must use `createElementNS` with the SVG namespace to render.
   function drawArrowSvg(svg, fromSq, toSq, color, widthPx) {
     if (!fromSq || !toSq || fromSq === toSq) return;
     const a = sqToCoords(fromSq);
@@ -725,51 +997,33 @@
     const dy = b.y - a.y;
     const len = Math.hypot(dx, dy);
     if (len < 1) return;
-    // Unit direction vector (ux, uy) pointing from origin center to destination center.
-    const ux = dx / len;
-    const uy = dy / len;
-    const headLen = 28;
-    const headW = 24;
-    const startOff = 14;
-    // Start slightly past the origin center and stop inside the arrowhead base so rounded caps do not poke out.
-    const x1 = a.x + ux * startOff;
-    const y1 = a.y + uy * startOff;
-    const x2 = b.x - ux * (headLen * 0.72);
-    const y2 = b.y - uy * (headLen * 0.72);
-
+    const ux = dx / len, uy = dy / len;
+    const headLen = 28, headW = 24, startOff = 14;
     const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
-    line.setAttribute("x1", x1);
-    line.setAttribute("y1", y1);
-    line.setAttribute("x2", x2);
-    line.setAttribute("y2", y2);
+    line.setAttribute("x1", a.x + ux * startOff);
+    line.setAttribute("y1", a.y + uy * startOff);
+    line.setAttribute("x2", b.x - ux * (headLen * 0.72));
+    line.setAttribute("y2", b.y - uy * (headLen * 0.72));
     line.setAttribute("stroke", color);
     line.setAttribute("stroke-width", String(widthPx));
     line.setAttribute("stroke-linecap", "round");
     svg.appendChild(line);
 
-    // Triangular arrowhead built from the tip (4 units short of center) and perpendicular base offsets (-uy, ux).
-    const tipX = b.x - ux * 4;
-    const tipY = b.y - uy * 4;
-    const baseX = b.x - ux * headLen;
-    const baseY = b.y - uy * headLen;
-    const px = -uy * headW;
-    const py = ux * headW;
+    const tipX = b.x - ux * 4, tipY = b.y - uy * 4;
+    const baseX = b.x - ux * headLen, baseY = b.y - uy * headLen;
+    const px = -uy * headW, py = ux * headW;
     const poly = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
     poly.setAttribute("points", `${tipX},${tipY} ${baseX + px},${baseY + py} ${baseX - px},${baseY - py}`);
     poly.setAttribute("fill", color);
     svg.appendChild(poly);
   }
 
-  // Choose annotation color from modifier keys:
-  // Shift+Alt/Ctrl -> orange | Shift -> red | Alt/Ctrl -> blue | none -> green.
   function getAnnotColor(e) {
     if (e.shiftKey && (e.altKey || e.ctrlKey)) return "rgba(230, 159, 0, 0.85)";
     if (e.shiftKey) return "rgba(195, 42, 42, 0.82)";
     if (e.altKey || e.ctrlKey) return "rgba(0, 95, 200, 0.82)";
     return "rgba(21, 120, 27, 0.80)";
   }
-
-  // Draw a hollow square highlight ring (radius 44 inside a 50-unit half-square).
   function drawCircleSvg(svg, sq, color) {
     const c = sqToCoords(sq);
     const circle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
@@ -781,35 +1035,90 @@
     circle.setAttribute("stroke-width", "6.5");
     svg.appendChild(circle);
   }
-
-  // Repaint the SVG annotation layer: engine MultiPV arrows underneath, user circles and arrows on top.
   function renderArrows() {
     const svg = els.arrowLayer;
     svg.innerHTML = "";
-    if (state.showArrows && state.engineEnabled) {
+    if (state.showArrows && state.engineEnabled && !state.engineThinking) {
       const mpvs = Object.keys(state.lines).sort((a, b) => Number(a) - Number(b));
-      // Paint weaker MultiPV lines first so PV #1 renders last (visually on top).
       for (let idx = mpvs.length - 1; idx >= 0; idx--) {
         const ln = state.lines[mpvs[idx]];
         if (!ln || !ln.best_uci || ln.best_uci.length < 4) continue;
-        const fromSq = ln.best_uci.slice(0, 2);
-        const toSq = ln.best_uci.slice(2, 4);
         const color = idx === 0 ? "rgba(0, 48, 136, 0.48)" : "rgba(92, 130, 175, 0.32)";
-        const width = idx === 0 ? 15 : 10;
-        drawArrowSvg(svg, fromSq, toSq, color, width);
+        drawArrowSvg(svg, ln.best_uci.slice(0, 2), ln.best_uci.slice(2, 4), color, idx === 0 ? 15 : 10);
       }
     }
-    for (const [sq, color] of state.userMarks.entries()) {
-      drawCircleSvg(svg, sq, color);
+    if (state.hintArrow) {
+      drawArrowSvg(svg, state.hintArrow.from, state.hintArrow.to, "rgba(240, 180, 30, 0.85)", 17);
     }
-    for (const ua of state.userArrows) {
-      drawArrowSvg(svg, ua.from, ua.to, ua.color || "rgba(21, 120, 27, 0.80)", 14);
-    }
+    for (const [sq, color] of state.userMarks.entries()) drawCircleSvg(svg, sq, color);
+    for (const ua of state.userArrows) drawArrowSvg(svg, ua.from, ua.to, ua.color || "rgba(21, 120, 27, 0.80)", 14);
   }
 
-  // Update headline eval readout, eval bar fill/orientation, depth/NPS, Tal badge, and MultiPV rows.
+  // --- Evaluation Sparkline Graph ---
+  function renderEvalGraph() {
+    const pts = [];
+    if (state.startEval) {
+      pts.push({ idx: -1, pct: whitePctFromEval(state.startEval.white_cp, state.startEval.white_mate) });
+    }
+    state.history.forEach((m, i) => {
+      if (m.whiteCp !== null && m.whiteCp !== undefined || (m.whiteMate !== null && m.whiteMate !== undefined)) {
+        pts.push({ idx: i, pct: whitePctFromEval(m.whiteCp, m.whiteMate) });
+      }
+    });
+    const show = state.showGraph && pts.length >= 2;
+    els.evalGraphWrap.classList.toggle("show", show);
+    if (!show) return;
+
+    const svg = els.evalGraph;
+    svg.innerHTML = "";
+    const W = 400, H = 52;
+    const total = Math.max(1, state.history.length);
+    const xOf = (idx) => ((idx + 1) / total) * W;
+    const yOf = (pct) => H - (pct / 100) * H;
+
+    // Equal-position midline
+    const mid = document.createElementNS("http://www.w3.org/2000/svg", "line");
+    mid.setAttribute("x1", "0"); mid.setAttribute("x2", String(W));
+    mid.setAttribute("y1", String(H / 2)); mid.setAttribute("y2", String(H / 2));
+    mid.setAttribute("stroke", "#d87a24"); mid.setAttribute("stroke-width", "1"); mid.setAttribute("opacity", "0.65");
+    svg.appendChild(mid);
+
+    // Filled White-advantage polygon
+    let d = `M ${xOf(pts[0].idx)},${H / 2}`;
+    for (const p of pts) d += ` L ${xOf(p.idx).toFixed(1)},${yOf(p.pct).toFixed(1)}`;
+    d += ` L ${xOf(pts[pts.length - 1].idx).toFixed(1)},${H / 2} Z`;
+    const area = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    area.setAttribute("d", d);
+    area.setAttribute("fill", "rgba(235,235,235,0.68)");
+    svg.appendChild(area);
+
+    // Polyline outline
+    const poly = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+    poly.setAttribute("points", pts.map((p) => `${xOf(p.idx).toFixed(1)},${yOf(p.pct).toFixed(1)}`).join(" "));
+    poly.setAttribute("fill", "none"); poly.setAttribute("stroke", "#ffffff"); poly.setAttribute("stroke-width", "1.4");
+    svg.appendChild(poly);
+
+    // Current cursor marker
+    const cx = xOf(state.cursor);
+    const curLine = document.createElementNS("http://www.w3.org/2000/svg", "line");
+    curLine.setAttribute("x1", String(cx)); curLine.setAttribute("x2", String(cx));
+    curLine.setAttribute("y1", "0"); curLine.setAttribute("y2", String(H));
+    curLine.setAttribute("stroke", "#3692e7"); curLine.setAttribute("stroke-width", "2");
+    svg.appendChild(curLine);
+  }
+  els.evalGraph.onclick = (e) => {
+    const rect = els.evalGraph.getBoundingClientRect();
+    const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const idx = Math.round(frac * state.history.length) - 1;
+    jumpTo(idx);
+  };
+
+  // --- Eval / PV / Move List / Status ---
   function renderEvalAndPv() {
     const l1 = state.lines["1"];
+    els.engBackend.textContent = state.options.UseNNUE ? "NNUE" : "EVAL";
+    els.engBadge.textContent = state.options.TalMode ? "TAL" : "STD";
+
     if (!state.engineEnabled) {
       els.evalScore.textContent = "OFF";
       els.engDepth.textContent = "Paused";
@@ -817,21 +1126,19 @@
       els.pvList.innerHTML = `<div class="pv-row"><span class="pv-moves" style="color:var(--muted)">Engine paused — toggle switch or press Space</span></div>`;
       return;
     }
-
     if (l1) {
       els.evalScore.textContent = l1.score_text;
-      const pct = whitePctFromEval(l1.white_cp, l1.white_mate);
-      els.evalFill.style.height = `${pct}%`;
-
-      // Record eval onto active move cell if analyzing that exact position so revisiting keeps the score.
+      els.evalFill.style.height = `${whitePctFromEval(l1.white_cp, l1.white_mate)}%`;
       if (state.cursor >= 0) {
         state.history[state.cursor].evalText = l1.score_text;
         state.history[state.cursor].whiteCp = l1.white_cp;
         state.history[state.cursor].whiteMate = l1.white_mate;
         updateActiveMoveEval();
+      } else {
+        state.startEval = { white_cp: l1.white_cp, white_mate: l1.white_mate, score_text: l1.score_text };
       }
+      renderEvalGraph();
     } else if (state.cursor >= 0 && state.history[state.cursor].evalText) {
-      // Reuse the cached eval while a fresh search has not emitted depth 1 yet.
       const m = state.history[state.cursor];
       els.evalScore.textContent = m.evalText;
       els.evalFill.style.height = `${whitePctFromEval(m.whiteCp, m.whiteMate)}%`;
@@ -840,20 +1147,17 @@
       els.evalFill.style.height = "50%";
     }
 
-    // Flip eval fill anchor so White's portion stays on the same vertical side as White's pieces.
     els.evalBar.classList.toggle("flipped", state.flipped);
     els.engDepth.textContent = `Depth ${state.depth}`;
     if (state.nps > 0) {
-      const m = state.nps >= 1_000_000 ? `${(state.nps / 1e6).toFixed(1)}M nps` : `${Math.round(state.nps / 1000)}k nps`;
-      els.engNps.textContent = m;
+      els.engNps.textContent = state.nps >= 1_000_000 ? `${(state.nps / 1e6).toFixed(1)}M nps` : `${Math.round(state.nps / 1000)}k nps`;
     } else {
       els.engNps.textContent = "";
     }
-    els.engBadge.textContent = state.options.TalMode ? "TAL" : "STD";
 
     const keys = Object.keys(state.lines).sort((a, b) => Number(a) - Number(b));
     if (keys.length === 0) {
-      els.pvList.innerHTML = `<div class="pv-row"><span class="pv-moves" style="color:var(--muted)">${state.gameOver ? state.outcomeText : "Analyzing position..."}</span></div>`;
+      els.pvList.innerHTML = `<div class="pv-row"><span class="pv-moves" style="color:var(--muted)">${isTerminal() ? "Game finished" : "Analyzing position..."}</span></div>`;
       return;
     }
 
@@ -867,14 +1171,11 @@
       sc.textContent = ln.score_text;
       const mvWrap = document.createElement("span");
       mvWrap.className = "pv-moves";
-
       ln.pv.forEach((tok, idx) => {
-        // Show "N. " for every White move, and "N... " only on the first token if the PV starts on Black's turn.
         const prefix = tok.white ? `${tok.move_num}. ` : (idx === 0 ? `${tok.move_num}... ` : "");
         const sp = document.createElement("span");
         sp.className = "pv-tok";
         sp.textContent = prefix + addFigurine(tok.san);
-        // Only the immediate root move (idx === 0) is legal right now and clickable to play.
         if (idx === 0) {
           sp.title = "Play engine move";
           sp.onclick = () => submitMove(tok.uci);
@@ -882,14 +1183,12 @@
         mvWrap.appendChild(sp);
         mvWrap.appendChild(document.createTextNode(" "));
       });
-
       row.appendChild(sc);
       row.appendChild(mvWrap);
       els.pvList.appendChild(row);
     }
   }
 
-  // Update only the active move cell's inline eval text to avoid rebuilding the whole move table on every info line.
   function updateActiveMoveEval() {
     const active = els.movesGrid.querySelector(".mv-cell.active .mv-eval");
     if (active && state.cursor >= 0 && state.history[state.cursor].evalText) {
@@ -897,7 +1196,29 @@
     }
   }
 
-  // Populate the 3-column move grid (move number | White ply | Black ply) and scroll the active ply into view.
+  function makeMoveCell(mv, idx) {
+    const cell = document.createElement("div");
+    cell.className = "mv-cell" + (idx === state.cursor ? " active" : "");
+    const san = document.createElement("span");
+    san.textContent = addFigurine(mv.san);
+    const right = document.createElement("span");
+    right.className = "mv-right";
+    if (mv.label && BADGE_MAP[mv.label]) {
+      const b = document.createElement("span");
+      b.className = `mv-badge ${mv.label}`;
+      b.textContent = BADGE_MAP[mv.label];
+      right.appendChild(b);
+    }
+    const ev = document.createElement("span");
+    ev.className = "mv-eval";
+    ev.textContent = mv.evalText || "";
+    right.appendChild(ev);
+    cell.appendChild(san);
+    cell.appendChild(right);
+    cell.onclick = () => jumpTo(idx);
+    return cell;
+  }
+
   function renderMoveList() {
     els.movesGrid.innerHTML = "";
     const hist = state.history;
@@ -908,14 +1229,11 @@
       numCell.className = "mv-num";
       numCell.textContent = String(first.move_num);
       els.movesGrid.appendChild(numCell);
-
       if (!first.white) {
-        // PGN or FEN started on Black's turn: pad the White column with "...".
         const blank = document.createElement("div");
         blank.className = "mv-cell";
-        blank.innerHTML = `<span>...</span>`;
+        blank.innerHTML = "<span>...</span>";
         els.movesGrid.appendChild(blank);
-
         els.movesGrid.appendChild(makeMoveCell(first, i));
         i += 1;
       } else {
@@ -924,7 +1242,6 @@
           els.movesGrid.appendChild(makeMoveCell(hist[i + 1], i + 1));
           i += 2;
         } else {
-          // Trailing White move with no Black reply yet: add an empty cell to preserve grid alignment.
           const empty = document.createElement("div");
           empty.className = "mv-cell";
           els.movesGrid.appendChild(empty);
@@ -932,45 +1249,59 @@
         }
       }
     }
-
     const active = els.movesGrid.querySelector(".mv-cell.active");
     if (active) active.scrollIntoView({ block: "nearest" });
   }
 
-  // Build one clickable move cell showing figurine SAN and any recorded evaluation.
-  function makeMoveCell(mv, idx) {
-    const cell = document.createElement("div");
-    cell.className = "mv-cell" + (idx === state.cursor ? " active" : "");
-    const san = document.createElement("span");
-    san.textContent = addFigurine(mv.san);
-    const ev = document.createElement("span");
-    ev.className = "mv-eval";
-    ev.textContent = mv.evalText || "";
-    cell.appendChild(san);
-    cell.appendChild(ev);
-    cell.onclick = () => jumpTo(idx);
-    return cell;
-  }
-
-  // Show/hide the status banner for engine thinking, game termination, or active Play-vs-OpenMOR mode.
   function renderStatus() {
-    if (state.engineThinking) {
-      els.statusText.textContent = "OpenMOR is thinking...";
+    const playing = state.playSide !== "off";
+    document.getElementById("btn-undo").disabled = state.history.length === 0 || state.engineThinking;
+    document.getElementById("btn-hint").disabled = isTerminal() || state.engineThinking || state.reviewRunning;
+    document.getElementById("btn-draw").disabled = isTerminal() || (!playing && !state.canClaimDraw) || state.engineThinking;
+    document.getElementById("btn-resign").disabled = isTerminal() || !playing;
+    document.getElementById("btn-review").disabled = state.history.length === 0 || state.engineThinking;
+
+    if (state.reviewRunning) {
+      els.statusText.textContent = state.reviewProgress || "Reviewing game...";
+      els.statusAction.textContent = "Cancel";
+      els.statusBar.classList.add("show");
+    } else if (state.engineThinking) {
+      els.statusText.textContent = `OpenMOR is thinking... (${formatTimeControlLabel()})`;
+      els.statusAction.textContent = "Stop";
+      els.statusBar.classList.add("show");
+    } else if (state.timeoutResult) {
+      els.statusText.textContent = `Game Over — ${state.timeoutResult}`;
+      els.statusAction.textContent = "New Game";
+      els.statusBar.classList.add("show");
+    } else if (state.resignedResult) {
+      els.statusText.textContent = `Game Over — ${state.resignedResult}`;
+      els.statusAction.textContent = "New Game";
+      els.statusBar.classList.add("show");
+    } else if (state.agreedDraw) {
+      els.statusText.textContent = "Game Over — 1/2-1/2 (Draw)";
+      els.statusAction.textContent = "New Game";
       els.statusBar.classList.add("show");
     } else if (state.gameOver) {
       els.statusText.textContent = `Game Over — ${state.outcomeText}`;
+      els.statusAction.textContent = "New Game";
       els.statusBar.classList.add("show");
-    } else if (state.playSide !== "off") {
+    } else if (playing) {
       const sideName = state.playSide === "w" ? "White" : "Black";
-      els.statusText.textContent = `Playing vs OpenMOR (${sideName}, ${state.playMs}ms/move)`;
+      const extra = state.canClaimDraw ? " • Draw claimable" : "";
+      els.statusText.textContent = `Playing vs OpenMOR (${sideName} • ${formatTimeControlLabel()})${extra}`;
+      els.statusAction.textContent = "New Game";
+      els.statusBar.classList.add("show");
+    } else if (state.canClaimDraw) {
+      els.statusText.textContent = `Draw claimable (${state.drawReason.replace(/_/g, " ")})`;
+      els.statusAction.textContent = "New Game";
       els.statusBar.classList.add("show");
     } else {
       els.statusBar.classList.remove("show");
     }
-    els.btnPlay.classList.toggle("active", state.playSide !== "off");
+    els.btnPlay.classList.toggle("active", playing);
   }
 
-  // Minimal fetch wrapper: sends JSON POST when `body` is provided, otherwise performs GET.
+  // --- API Helper ---
   async function api(path, body = null) {
     const res = await fetch(path, body ? {
       method: "POST",
@@ -980,68 +1311,117 @@
     return res.json();
   }
 
-  // Synchronize UI and engine with `currentFen()`: fetch legal moves, redraw, and either
-  // launch a timed engine reply (Play-vs-OpenMOR mode) or restart infinite analysis.
-  async function syncPosition(triggerEngineReply = false) {
+  // --- Core Position Synchronization ---
+  async function syncPosition(triggerEngineReply = false, fromUserMove = false) {
     state.selectedSq = null;
+    state.hintArrow = null;
     state.userMarks.clear();
     state.userArrows = [];
     state.lines = {};
     state.depth = 0;
-    const fen = currentFen();
-    const info = await api("/api/state", { fen });
+
+    const moves = activeMovesUci();
+    const info = await api("/api/state", { start_fen: state.startFen, moves });
     state.legalMap = info.legal || {};
     state.turn = info.turn;
     state.inCheck = info.in_check;
     state.kingSq = info.king_sq;
     state.gameOver = info.game_over;
+    state.resultCode = info.result || "*";
     state.outcomeText = info.game_over ? `${info.result} (${info.termination.replace(/_/g, " ")})` : "";
+    state.canClaimDraw = Boolean(info.can_claim_draw);
+    state.drawReason = info.draw_reason || "";
+    state.captured = info.captured || { w: [], b: [] };
+    state.materialDiff = info.material_diff || 0;
+
+    if (isTerminal()) state.clockActive = false;
+    else if (fromUserMove && state.playSide !== "off" && state.tcMode === "clock") {
+      state.clockStartedOnce = true;
+      state.clockActive = true;
+      state.clockLastTick = performance.now();
+    }
 
     renderBoard();
+    renderPlayerBars();
     renderMoveList();
+    renderEvalGraph();
     renderStatus();
     renderEvalAndPv();
 
-    if (triggerEngineReply && state.playSide === state.turn && !state.gameOver) {
+    if (triggerEngineReply && state.playSide === state.turn && !isTerminal()) {
       await runEngineMove();
       return;
     }
 
     await api("/api/analyze", {
-      fen,
-      enabled: state.engineEnabled && !state.gameOver,
+      fen: info.fen,
+      start_fen: state.startFen,
+      moves,
+      enabled: state.engineEnabled && !isTerminal() && !state.reviewRunning,
       options: state.options,
     });
   }
 
-  // Request a timed move from OpenMOR and apply it without re-triggering another engine reply.
-  // `try...finally` guarantees `engineThinking` unlocks even if the HTTP request fails.
   async function runEngineMove() {
+    if (isTerminal()) return;
     state.engineThinking = true;
+    const myColor = state.turn;
+    if (state.tcMode === "clock" && state.clockStartedOnce) {
+      state.clockActive = true;
+      state.clockLastTick = performance.now();
+    }
     renderStatus();
+    renderPlayerBars();
     try {
-      const res = await api("/api/engine_move", {
+      const payload = {
         fen: currentFen(),
-        movetime_ms: state.playMs,
+        start_fen: state.startFen,
+        moves: activeMovesUci(),
+        mode: state.tcMode === "clock" ? "clock" : "movetime",
+        movetime_ms: state.tcMode === "untimed" ? 1200 : state.playMs,
+        wtime_ms: Math.round(state.wTimeMs),
+        btime_ms: Math.round(state.bTimeMs),
+        winc_ms: state.incMs,
+        binc_ms: state.incMs,
         options: state.options,
-      });
-      // Ignore UCI's "0000" null-move sentinel if no legal move was returned.
+      };
+      const res = await api("/api/engine_move", payload);
+
+      // Guard against timeout or stop while waiting on engine response.
+      if (isTerminal()) return;
+      if (state.tcMode === "clock" && state.clockStartedOnce) {
+        // Deduct only the un-ticked tail since the last 100 ms ticker update (avoiding
+        // double subtraction), then award the move increment.
+        const now = performance.now();
+        const tailMs = Math.max(0, now - state.clockLastTick);
+        if (myColor === "w") state.wTimeMs = Math.max(0, state.wTimeMs - tailMs) + state.incMs;
+        else state.bTimeMs = Math.max(0, state.bTimeMs - tailMs) + state.incMs;
+        state.clockLastTick = now;
+      }
       if (res.uci && res.uci !== "0000") {
-        await submitMove(res.uci, false, res.eval_text);
+        await submitMove(res.uci, false, res.eval_text, res.white_cp, res.white_mate, true);
       }
     } finally {
       state.engineThinking = false;
       renderStatus();
+      renderPlayerBars();
     }
   }
 
-  // Validate a move server-side via `/api/move`, append it to history, and sync the new position.
-  async function submitMove(uci, checkEngineReply = true, knownEval = "") {
-    if (state.engineThinking && checkEngineReply) return;
-    const res = await api("/api/move", { fen: currentFen(), uci });
+  async function submitMove(uci, checkEngineReply = true, knownEval = "", knownCp = null, knownMate = null, fromEngine = false) {
+    if (state.engineThinking && !fromEngine) return;
+    if (isTerminal() && checkEngineReply) return;
+
+    const mover = state.turn;
+    const moves = activeMovesUci();
+    const res = await api("/api/move", { start_fen: state.startFen, moves, uci });
     if (res.error) return;
 
-    // Truncate future branch if moving from an earlier ply (new move replaces old continuation).
+    // Award increment after a legal human move in clock mode (engine increment handled above).
+    if (!fromEngine && state.playSide !== "off" && state.tcMode === "clock" && state.clockStartedOnce) {
+      if (mover === "w") state.wTimeMs += state.incMs;
+      else state.bTimeMs += state.incMs;
+    }
     if (state.cursor < state.history.length - 1) {
       state.history = state.history.slice(0, state.cursor + 1);
     }
@@ -1051,15 +1431,16 @@
       fen: res.fen,
       move_num: res.move_num,
       white: res.white,
-      evalText: knownEval,
-      whiteCp: null,
-      whiteMate: null,
+      evalText: knownEval || "",
+      whiteCp: knownCp,
+      whiteMate: knownMate,
+      label: "",
     });
     state.cursor = state.history.length - 1;
-    await syncPosition(checkEngineReply);
+    playMoveSound(res);
+    await syncPosition(checkEngineReply, !fromEngine);
   }
 
-  // Open the Q/R/B/N promotion picker for the side to move and submit the chosen 5-char UCI move.
   function askPromotion(fromSq, toSq) {
     const color = state.turn;
     els.promoBox.innerHTML = "";
@@ -1078,62 +1459,56 @@
     els.promoOverlay.classList.add("open");
   }
 
-  // Attempt to play `fromSq -> toSq` against the server-supplied `legalMap`.
-  // Returns false if illegal; opens the promotion dialog when any candidate flags `promo`.
   function tryBoardMove(fromSq, toSq) {
     const candidates = (state.legalMap[fromSq] || []).filter((m) => m.to === toSq);
     if (candidates.length === 0) return false;
-    if (candidates.some((m) => m.promo)) {
-      askPromotion(fromSq, toSq);
-    } else {
-      submitMove(candidates[0].uci);
-    }
+    if (candidates.some((m) => m.promo)) askPromotion(fromSq, toSq);
+    else submitMove(candidates[0].uci);
     return true;
   }
 
-  // Navigate to any history index (-1 for `startFen`, up to `history.length - 1`) without triggering Play-vs-OpenMOR.
   async function jumpTo(idx) {
     const clamped = Math.max(-1, Math.min(state.history.length - 1, idx));
     if (clamped === state.cursor) return;
     state.cursor = clamped;
-    await syncPosition(false);
+    await syncPosition(false, false);
   }
 
-  // Mouse interactions: unified click-to-move, drag-and-drop (6px jitter threshold), and right-click marks/arrows.
-  let dragFrom = null;
-  let dragMoved = false;
-  let dragStart = { x: 0, y: 0 };
-  let rightDragFrom = null;
+  function resetGameFlags() {
+    state.timeoutResult = "";
+    state.resignedResult = "";
+    state.agreedDraw = false;
+    state.startEval = null;
+    state.clockStartedOnce = false;
+    state.clockActive = false;
+    state.wTimeMs = state.baseMs;
+    state.bTimeMs = state.baseMs;
+    els.reviewSummary.classList.remove("show");
+    els.reviewSummary.innerHTML = "";
+  }
 
-  // Suppress the native context menu on the board so right-clicks can draw circles and arrows.
+  // --- Mouse Drag & Right-Click Annotations ---
+  let dragFrom = null, dragMoved = false, dragStart = { x: 0, y: 0 }, rightDragFrom = null;
   els.boardGrid.addEventListener("contextmenu", (e) => e.preventDefault());
   els.boardGrid.addEventListener("mousedown", (e) => {
     const sq = clientToSq(e.clientX, e.clientY);
     if (!sq) return;
-    if (e.button === 2) {
-      rightDragFrom = sq;
-      return;
-    }
-    // Ignore non-left buttons and lock board input while the engine is computing a reply.
-    if (e.button !== 0 || state.engineThinking) return;
+    if (e.button === 2) { rightDragFrom = sq; return; }
+    if (e.button !== 0 || state.engineThinking || isTerminal()) return;
+    if (state.playSide !== "off" && state.turn === state.playSide) return;
 
     const pieces = fenToPieces(currentFen());
     const piece = pieces[sq];
-    // Complete a click-to-move if a piece was already selected and the clicked square is a legal target.
-    if (state.selectedSq && tryBoardMove(state.selectedSq, sq)) {
-      return;
-    }
-    // Any new left-click clears user annotation marks and arrows.
-    if (state.userMarks.size > 0 || state.userArrows.length > 0) {
+    if (state.selectedSq && tryBoardMove(state.selectedSq, sq)) return;
+
+    if (state.userMarks.size > 0 || state.userArrows.length > 0 || state.hintArrow) {
       state.userMarks.clear();
       state.userArrows = [];
+      state.hintArrow = null;
       renderArrows();
     }
-    // Select friendly piece with legal moves and arm potential drag tracking.
     if (piece && piece[0] === state.turn && state.legalMap[sq]) {
-      dragFrom = sq;
-      dragMoved = false;
-      dragStart = { x: e.clientX, y: e.clientY };
+      dragFrom = sq; dragMoved = false; dragStart = { x: e.clientX, y: e.clientY };
       state.selectedSq = sq;
       renderBoard();
     } else {
@@ -1141,15 +1516,11 @@
       renderBoard();
     }
   });
-
-  // Track pointer movement globally so fast drags stay smooth even outside `.board-grid`.
   window.addEventListener("mousemove", (e) => {
     if (!dragFrom) return;
-    // Require >6px movement before spawning `#drag-ghost` so normal clicks never flash a dragged piece.
     if (!dragMoved && Math.hypot(e.clientX - dragStart.x, e.clientY - dragStart.y) > 6) {
       dragMoved = true;
-      const pieces = fenToPieces(currentFen());
-      const p = pieces[dragFrom];
+      const p = fenToPieces(currentFen())[dragFrom];
       if (p) {
         const sqSize = els.boardGrid.getBoundingClientRect().width / 8;
         els.dragGhost.src = `/pieces/${p}.svg`;
@@ -1163,23 +1534,18 @@
       els.dragGhost.style.top = `${e.clientY}px`;
     }
   });
-
-  // Listen on `window` so releasing outside the board still cleans up drag state and hides the ghost.
   window.addEventListener("mouseup", (e) => {
     if (e.button === 2 && rightDragFrom) {
       const toSq = clientToSq(e.clientX, e.clientY);
       const color = getAnnotColor(e);
       if (toSq === rightDragFrom) {
-        // Same-square right-click toggles a circle mark (or recolors it if modifier changed).
         if (state.userMarks.get(toSq) === color) state.userMarks.delete(toSq);
         else state.userMarks.set(toSq, color);
         renderArrows();
       } else if (toSq) {
-        // Right-drag toggles an identical-color arrow or replaces a differently colored arrow on the same pair.
         const existingIdx = state.userArrows.findIndex((a) => a.from === rightDragFrom && a.to === toSq && a.color === color);
-        if (existingIdx >= 0) {
-          state.userArrows.splice(existingIdx, 1);
-        } else {
+        if (existingIdx >= 0) state.userArrows.splice(existingIdx, 1);
+        else {
           const samePair = state.userArrows.findIndex((a) => a.from === rightDragFrom && a.to === toSq);
           if (samePair >= 0) state.userArrows.splice(samePair, 1);
           state.userArrows.push({ from: rightDragFrom, to: toSq, color });
@@ -1189,32 +1555,28 @@
       rightDragFrom = null;
       return;
     }
-
     if (!dragFrom) return;
-    const fromSq = dragFrom;
-    const wasDragged = dragMoved;
-    dragFrom = null;
-    dragMoved = false;
-    els.dragGhost.style.display = "none";
-
-    // Only attempt a move on release if a real drag occurred; plain clicks keep `selectedSq` active.
+    const fromSq = dragFrom, wasDragged = dragMoved;
+    dragFrom = null; dragMoved = false; els.dragGhost.style.display = "none";
     if (wasDragged) {
       const toSq = clientToSq(e.clientX, e.clientY);
-      if (toSq && toSq !== fromSq) {
-        tryBoardMove(fromSq, toSq);
-      }
+      if (toSq && toSq !== fromSq) tryBoardMove(fromSq, toSq);
     }
   });
 
-  // Open a Server-Sent Events stream from OpenMOR and auto-reconnect after 1.5s on drop.
+  // --- SSE Analysis & Review Progress Stream ---
   function connectStream() {
     const es = new EventSource("/api/stream");
     es.onmessage = (evt) => {
       const msg = JSON.parse(evt.data);
+      if (msg.type === "review_progress") {
+        state.reviewProgress = `Reviewing game... ${msg.done}/${msg.total}`;
+        renderStatus();
+        return;
+      }
       if (msg.type === "state") {
         const d = msg.data;
-        // Drop late snapshots whose FEN no longer matches the currently displayed position.
-        if (d.fen !== currentFen()) return;
+        if (state.reviewRunning || d.fen !== currentFen()) return;
         state.lines = d.lines || {};
         state.depth = d.depth || 0;
         state.nps = d.nps || 0;
@@ -1222,144 +1584,362 @@
         renderArrows();
       }
     };
-    es.onerror = () => {
-      es.close();
-      setTimeout(connectStream, 1500);
-    };
+    es.onerror = () => { es.close(); setTimeout(connectStream, 1500); };
   }
 
-  // UI Control Bindings
-  // Toggle infinite analysis on/off via the engine switch.
+  // --- Play vs OpenMOR Modal Controls ---
+  let modalSide = "w";
+  let modalTc = "5+3";
+
+  function updateTcInputs() {
+    const isCustom = modalTc !== "movetime" && modalTc !== "untimed";
+    document.getElementById("row-custom-clock").style.display = isCustom ? "flex" : "none";
+    document.getElementById("row-custom-inc").style.display = isCustom ? "flex" : "none";
+    document.getElementById("row-movetime").style.display = modalTc === "movetime" ? "flex" : "none";
+    if (isCustom && modalTc.includes("+")) {
+      const [m, inc] = modalTc.split("+").map((x) => parseInt(x, 10));
+      document.getElementById("tc-base-min").value = String(m);
+      document.getElementById("tc-base-sec").value = "0";
+      document.getElementById("tc-inc-sec").value = String(inc);
+    }
+  }
+  document.querySelectorAll("#side-pills .side-pill").forEach((b) => {
+    b.onclick = () => {
+      document.querySelectorAll("#side-pills .side-pill").forEach((x) => x.classList.remove("active"));
+      b.classList.add("active");
+      modalSide = b.dataset.side;
+    };
+  });
+  document.querySelectorAll("#tc-grid .tc-btn").forEach((b) => {
+    b.onclick = () => {
+      document.querySelectorAll("#tc-grid .tc-btn").forEach((x) => x.classList.remove("active"));
+      b.classList.add("active");
+      modalTc = b.dataset.tc;
+      updateTcInputs();
+    };
+  });
+  function openPlayModal() { els.playModal.classList.add("open"); }
+  els.btnPlay.onclick = openPlayModal;
+  document.getElementById("btn-cancel-play").onclick = () => els.playModal.classList.remove("open");
+
+  document.getElementById("btn-start-play").onclick = async () => {
+    els.playModal.classList.remove("open");
+    await api("/api/new_game", {});
+    const startChoice = document.getElementById("tc-start-pos").value;
+    if (startChoice === "startpos") {
+      state.startFen = START_FEN;
+      state.history = [];
+      state.cursor = -1;
+      state.headers = {};
+    }
+    let humanSide = modalSide;
+    if (humanSide === "random") humanSide = Math.random() < 0.5 ? "w" : "b";
+    if (humanSide === "off") {
+      state.playSide = "off";
+    } else {
+      state.playSide = humanSide === "w" ? "b" : "w";
+      state.flipped = (humanSide === "b");
+    }
+
+    if (modalTc === "untimed") {
+      state.tcMode = "untimed";
+    } else if (modalTc === "movetime") {
+      state.tcMode = "movetime";
+      state.playMs = Math.max(100, parseInt(document.getElementById("tc-movetime-ms").value || "800", 10));
+    } else {
+      state.tcMode = "clock";
+      const m = Math.max(0, parseInt(document.getElementById("tc-base-min").value || "5", 10));
+      const s = Math.max(0, Math.min(59, parseInt(document.getElementById("tc-base-sec").value || "0", 10)));
+      const inc = Math.max(0, parseInt(document.getElementById("tc-inc-sec").value || "0", 10));
+      state.baseMs = Math.max(10000, (m * 60 + s) * 1000);
+      state.incMs = inc * 1000;
+    }
+
+    if (state.playSide !== "off") {
+      state.headers = {
+        Event: `OpenMOR Local (${formatTimeControlLabel()})`,
+        White: state.playSide === "w" ? "OpenMOR" : "Human",
+        Black: state.playSide === "b" ? "OpenMOR" : "Human",
+        TimeControl: state.tcMode === "clock" ? `${Math.round(state.baseMs / 1000)}+${Math.round(state.incMs / 1000)}` : "",
+      };
+    }
+
+    resetGameFlags();
+    // Keep engine analysis paused during timed play unless user toggles it on.
+    if (state.playSide !== "off") {
+      state.engineEnabled = false;
+      els.engSwitch.classList.remove("on");
+      els.engKnob.innerHTML = "";
+    }
+    await syncPosition(true, false);
+  };
+
+  // --- Action Bar Buttons (Undo, Hint, Draw, Resign, Review, Export) ---
+  document.getElementById("btn-undo").onclick = async () => {
+    if (state.history.length === 0 || state.engineThinking) return;
+    const popCount = (state.playSide !== "off" && state.cursor >= 1 && state.turn !== state.playSide) ? 2 : 1;
+    state.history = state.history.slice(0, Math.max(0, state.cursor + 1 - popCount));
+    state.cursor = state.history.length - 1;
+    state.timeoutResult = ""; state.resignedResult = ""; state.agreedDraw = false;
+    await syncPosition(false, false);
+  };
+
+  document.getElementById("btn-hint").onclick = async () => {
+    if (isTerminal() || state.engineThinking) return;
+    const res = await api("/api/hint", {
+      fen: currentFen(), start_fen: state.startFen, moves: activeMovesUci(),
+      movetime_ms: 500, options: state.options,
+    });
+    if (res.uci && res.uci.length >= 4) {
+      state.hintArrow = { from: res.uci.slice(0, 2), to: res.uci.slice(2, 4) };
+      renderArrows();
+    }
+  };
+
+  document.getElementById("btn-draw").onclick = async () => {
+    if (isTerminal()) return;
+    if (state.canClaimDraw) {
+      state.agreedDraw = true;
+      state.clockActive = false;
+      playMoveSound({ game_over: true });
+      renderStatus(); renderPlayerBars();
+      return;
+    }
+    const res = await api("/api/draw_offer", {
+      start_fen: state.startFen, moves: activeMovesUci(), options: state.options,
+    });
+    if (res.accepted) {
+      state.agreedDraw = true;
+      state.clockActive = false;
+      playMoveSound({ game_over: true });
+      renderStatus(); renderPlayerBars();
+    } else {
+      els.statusText.textContent = res.reason || "OpenMOR declines the draw.";
+      setTimeout(() => renderStatus(), 2500);
+    }
+  };
+
+  document.getElementById("btn-resign").onclick = async () => {
+    if (isTerminal() || state.playSide === "off") return;
+    const humanSide = state.playSide === "w" ? "b" : "w";
+    state.resignedResult = humanSide === "w" ? "0-1 (White resigned)" : "1-0 (Black resigned)";
+    state.clockActive = false;
+    await api("/api/stop", {});
+    playMoveSound({ game_over: true });
+    renderStatus(); renderPlayerBars();
+  };
+
+  document.getElementById("btn-review").onclick = async () => {
+    if (state.history.length === 0 || state.engineThinking) return;
+    if (state.reviewRunning) { await api("/api/stop", {}); return; }
+    state.reviewRunning = true;
+    state.reviewProgress = "Reviewing game...";
+    renderStatus();
+    try {
+      const res = await api("/api/review_game", {
+        start_fen: state.startFen,
+        moves: state.history.map((m) => m.uci),
+        movetime_ms: 120,
+      });
+      if (res.cancelled || res.error) return;
+      state.startEval = res.start_eval;
+      for (const mr of res.moves || []) {
+        const h = state.history[mr.ply];
+        if (!h) continue;
+        h.evalText = mr.eval_text;
+        h.whiteCp = mr.white_cp;
+        h.whiteMate = mr.white_mate;
+        h.label = mr.label;
+      }
+      const sw = res.summary.w, sb = res.summary.b;
+      els.reviewSummary.innerHTML =
+        `<span><b>W</b> ${sw.accuracy}% (ACPL ${sw.acpl} | ?!: ${sw.inaccuracies} ?: ${sw.mistakes} ??: ${sw.blunders})</span>` +
+        `<span><b>B</b> ${sb.accuracy}% (ACPL ${sb.acpl} | ?!: ${sb.inaccuracies} ?: ${sb.mistakes} ??: ${sb.blunders})</span>`;
+      els.reviewSummary.classList.add("show");
+      renderMoveList();
+      renderEvalGraph();
+    } finally {
+      state.reviewRunning = false;
+      state.reviewProgress = "";
+      renderStatus();
+      await api("/api/analyze", {
+        fen: currentFen(), start_fen: state.startFen, moves: activeMovesUci(),
+        enabled: state.engineEnabled && !isTerminal(), options: state.options,
+      });
+    }
+  };
+
+  document.getElementById("btn-export").onclick = async () => {
+    const res = await api("/api/export_pgn", {
+      start_fen: state.startFen,
+      moves: state.history.map((m) => m.uci),
+      headers: state.headers,
+      result: currentResultCode(),
+    });
+    els.exportText.value = res.pgn || "";
+    els.exportModal.classList.add("open");
+  };
+  document.getElementById("btn-close-export").onclick = () => els.exportModal.classList.remove("open");
+  document.getElementById("btn-copy-pgn").onclick = async () => {
+    try { await navigator.clipboard.writeText(els.exportText.value); } catch (_) {}
+  };
+  document.getElementById("btn-download-pgn").onclick = () => {
+    const blob = new Blob([els.exportText.value], { type: "application/x-chess-pgn" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "openmor_game.pgn";
+    a.click();
+    URL.revokeObjectURL(a.href);
+  };
+
+  els.statusAction.onclick = async () => {
+    if (state.reviewRunning || state.engineThinking) { await api("/api/stop", {}); return; }
+    openPlayModal();
+  };
+
+  // --- Header & Settings Bindings ---
   els.engSwitch.onclick = async () => {
     state.engineEnabled = !state.engineEnabled;
     els.engSwitch.classList.toggle("on", state.engineEnabled);
     els.engKnob.innerHTML = state.engineEnabled ? "&#10003;" : "";
-    await api("/api/analyze", { fen: currentFen(), enabled: state.engineEnabled, options: state.options });
-    renderEvalAndPv();
-    renderArrows();
+    await api("/api/analyze", {
+      fen: currentFen(), start_fen: state.startFen, moves: activeMovesUci(),
+      enabled: state.engineEnabled && !isTerminal(), options: state.options,
+    });
+    renderEvalAndPv(); renderArrows();
   };
-
-  // Cycle MultiPV lines through 1 -> 2 -> 3 -> 1 and mirror into the settings input.
   els.mpvToggle.onclick = async () => {
     state.options.MultiPV = (state.options.MultiPV % 3) + 1;
     document.getElementById("opt-mpv").value = state.options.MultiPV;
     els.mpvToggle.textContent = state.options.MultiPV > 1 ? String(state.options.MultiPV) : "+";
-    await api("/api/analyze", { fen: currentFen(), enabled: state.engineEnabled, options: state.options });
+    await api("/api/analyze", {
+      fen: currentFen(), start_fen: state.startFen, moves: activeMovesUci(),
+      enabled: state.engineEnabled && !isTerminal(), options: state.options,
+    });
   };
-
   els.arrowToggle.onclick = () => {
     state.showArrows = !state.showArrows;
     els.arrowToggle.classList.toggle("active", state.showArrows);
     renderArrows();
   };
+  els.soundToggle.onclick = () => { state.soundOn = !state.soundOn; applyUiPrefs(); };
 
-  // Stop click bubbling inside the settings toggle/popover so the document-wide closer only fires on outside clicks.
-  els.settingsToggle.onclick = (e) => {
-    e.stopPropagation();
-    els.settingsPop.classList.toggle("open");
-  };
+  els.settingsToggle.onclick = (e) => { e.stopPropagation(); els.settingsPop.classList.toggle("open"); };
   els.settingsPop.onclick = (e) => e.stopPropagation();
   document.addEventListener("click", () => els.settingsPop.classList.remove("open"));
 
-  // Read and clamp popover settings, then re-sync (triggering an engine move immediately if it is now the engine's turn).
   document.getElementById("apply-opts").onclick = async () => {
     state.options.Threads = Math.max(1, Math.min(16, parseInt(document.getElementById("opt-threads").value || "4", 10)));
     state.options.Hash = Math.max(16, Math.min(2048, parseInt(document.getElementById("opt-hash").value || "128", 10)));
     state.options.MultiPV = Math.max(1, Math.min(5, parseInt(document.getElementById("opt-mpv").value || "1", 10)));
     state.options.TalMode = document.getElementById("opt-tal").checked;
+    state.options.UseNNUE = document.getElementById("opt-nnue").checked;
     state.options.Contempt = parseInt(document.getElementById("opt-contempt").value || "34", 10);
+    state.options.SharpTiebreak = parseInt(document.getElementById("opt-sharp").value || "22", 10);
     state.options.DarkForestMax = parseInt(document.getElementById("opt-df").value || "34", 10);
-    state.playSide = document.getElementById("play-side").value;
-    state.playMs = Math.max(100, parseInt(document.getElementById("play-ms").value || "800", 10));
+    state.theme = document.getElementById("ui-theme").value;
+    state.showCoords = document.getElementById("ui-coords").checked;
+    state.showGraph = document.getElementById("ui-graph").checked;
+    state.soundOn = document.getElementById("ui-sound").checked;
     els.mpvToggle.textContent = state.options.MultiPV > 1 ? String(state.options.MultiPV) : "+";
     els.settingsPop.classList.remove("open");
-    await syncPosition(true);
+    applyUiPrefs();
+    await syncPosition(false, false);
   };
 
   document.getElementById("btn-flip").onclick = () => {
     state.flipped = !state.flipped;
-    renderBoard();
-    renderEvalAndPv();
+    renderBoard(); renderPlayerBars(); renderEvalAndPv();
   };
-
-  // Toggle Play-vs-OpenMOR: when enabling from "off", assign OpenMOR to the side NOT currently to move.
-  els.btnPlay.onclick = async () => {
-    if (state.playSide === "off") {
-      state.playSide = state.turn === "w" ? "b" : "w";
-    } else {
-      state.playSide = "off";
-    }
-    document.getElementById("play-side").value = state.playSide;
-    renderStatus();
-    if (state.playSide === state.turn && !state.gameOver) {
-      await runEngineMove();
-    }
-  };
-
-  // History navigation bar and game-reset button.
   document.getElementById("nav-first").onclick = () => jumpTo(-1);
   document.getElementById("nav-prev").onclick = () => jumpTo(state.cursor - 1);
   document.getElementById("nav-next").onclick = () => jumpTo(state.cursor + 1);
   document.getElementById("nav-last").onclick = () => jumpTo(state.history.length - 1);
-  document.getElementById("status-reset").onclick = async () => {
-    state.startFen = START_FEN;
-    state.history = [];
-    state.cursor = -1;
-    await syncPosition(false);
-  };
 
-  // Load FEN / PGN / Tal Game modal bindings.
+  // --- Load FEN / PGN / Master Archives Modal ---
+  async function populateMasterDropdown() {
+    try {
+      const res = await api("/api/players");
+      els.masterSelect.innerHTML = `<option value="random">Any Attacking Master</option>`;
+      for (const p of res.players || []) {
+        const opt = document.createElement("option");
+        opt.value = p.id;
+        opt.textContent = p.name;
+        els.masterSelect.appendChild(opt);
+      }
+    } catch (_) {}
+  }
   document.getElementById("btn-load").onclick = () => {
     els.fenDisplay.textContent = `Current FEN: ${currentFen()}`;
     els.pgnInput.value = "";
     els.loadModal.classList.add("open");
+  };
+  document.getElementById("pgn-file").onchange = (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => { els.pgnInput.value = String(reader.result || ""); };
+    reader.readAsText(file);
   };
   document.getElementById("btn-cancel-load").onclick = () => els.loadModal.classList.remove("open");
   document.getElementById("btn-copy-fen").onclick = async () => {
     try { await navigator.clipboard.writeText(currentFen()); } catch (_) {}
   };
   document.getElementById("btn-reset-pos").onclick = async () => {
-    state.startFen = START_FEN;
-    state.history = [];
-    state.cursor = -1;
+    state.startFen = START_FEN; state.history = []; state.cursor = -1; state.headers = {};
+    state.playSide = "off"; resetGameFlags();
     els.loadModal.classList.remove("open");
-    await syncPosition(false);
+    await syncPosition(false, false);
   };
-  // Load a random decisive Tal game and jump to ply 20 (index 19, after move 10) to start in the middlegame.
-  document.getElementById("btn-tal-game").onclick = async () => {
-    const res = await api("/api/tal_game");
+  document.getElementById("btn-master-game").onclick = async () => {
+    const pid = els.masterSelect.value || "random";
+    const res = await api(`/api/master_game?player=${encodeURIComponent(pid)}`);
     if (res.error) { alert(res.error); return; }
     state.startFen = res.start_fen;
-    state.history = res.moves.map((m) => ({ ...m, evalText: "", whiteCp: null, whiteMate: null }));
+    state.headers = res.headers || {};
+    state.playSide = "off"; resetGameFlags();
+    state.history = res.moves.map((m) => ({ ...m, evalText: "", whiteCp: null, whiteMate: null, label: "" }));
     state.cursor = Math.min(19, state.history.length - 1);
     els.loadModal.classList.remove("open");
-    await syncPosition(false);
+    await syncPosition(false, false);
   };
-  // Send raw FEN/PGN text to `/api/parse_pgn` and jump to the final position of the parsed mainline.
   document.getElementById("btn-apply-load").onclick = async () => {
     const res = await api("/api/parse_pgn", { text: els.pgnInput.value });
     if (res.error) { alert(res.error); return; }
     state.startFen = res.start_fen;
-    state.history = res.moves.map((m) => ({ ...m, evalText: "", whiteCp: null, whiteMate: null }));
+    state.headers = res.headers || {};
+    state.playSide = "off"; resetGameFlags();
+    state.history = res.moves.map((m) => ({ ...m, evalText: "", whiteCp: null, whiteMate: null, label: "" }));
     state.cursor = state.history.length - 1;
     els.loadModal.classList.remove("open");
-    await syncPosition(false);
+    await syncPosition(false, false);
   };
 
-  // Global keyboard shortcuts (ignored while typing inside input/textarea fields).
+  // --- Keyboard Shortcuts ---
   window.addEventListener("keydown", (e) => {
-    if (e.target.tagName === "TEXTAREA" || e.target.tagName === "INPUT") return;
+    if (e.target.tagName === "TEXTAREA" || e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
     if (e.key === "ArrowLeft") { e.preventDefault(); jumpTo(state.cursor - 1); }
     else if (e.key === "ArrowRight") { e.preventDefault(); jumpTo(state.cursor + 1); }
     else if (e.key === "Home") { e.preventDefault(); jumpTo(-1); }
     else if (e.key === "End") { e.preventDefault(); jumpTo(state.history.length - 1); }
-    else if (e.key.toLowerCase() === "f") { state.flipped = !state.flipped; renderBoard(); renderEvalAndPv(); }
+    else if (e.key === "Escape") {
+      els.playModal.classList.remove("open");
+      els.loadModal.classList.remove("open");
+      els.exportModal.classList.remove("open");
+      els.settingsPop.classList.remove("open");
+    }
+    else if (e.key.toLowerCase() === "f") { state.flipped = !state.flipped; renderBoard(); renderPlayerBars(); renderEvalAndPv(); }
+    else if (e.key.toLowerCase() === "h") { document.getElementById("btn-hint").click(); }
+    else if (e.key.toLowerCase() === "z") { document.getElementById("btn-undo").click(); }
+    else if (e.key.toLowerCase() === "n") { openPlayModal(); }
     else if (e.key === " ") { e.preventDefault(); els.engSwitch.click(); }
   });
 
-  // Bootstrap: connect the SSE stream first so live updates arrive as soon as initial analysis starts.
+  // Bootstrap application.
+  applyUiPrefs();
+  populateMasterDropdown();
   connectStream();
-  syncPosition(false);
+  syncPosition(false, false);
 })();
 </script>
 </body>
