@@ -219,6 +219,39 @@ def captured_pieces_summary(board: chess.Board) -> tuple[dict[str, list[str]], i
     return {"w": captured_by_w, "b": captured_by_b}, (w_mat - b_mat)
 
 
+class _SseClient:
+    """Coalescing per-client SSE mailbox that never drops slow consumers."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._event = threading.Event()
+        self._latest_state: dict | None = None
+        self._latest_progress: dict | None = None
+
+    def push(self, payload: dict) -> None:
+        ptype = payload.get("type")
+        with self._lock:
+            if ptype == "review_progress":
+                self._latest_progress = payload
+            else:
+                self._latest_state = payload
+            self._event.set()
+
+    def pop_all(self, timeout: float = 15.0) -> list[dict]:
+        if not self._event.wait(timeout=timeout):
+            return []
+        out: list[dict] = []
+        with self._lock:
+            self._event.clear()
+            if self._latest_progress is not None:
+                out.append(self._latest_progress)
+                self._latest_progress = None
+            if self._latest_state is not None:
+                out.append(self._latest_state)
+                self._latest_state = None
+        return out
+
+
 class OpenMorUci:
     """Thread-safe UCI controller managing a persistent OpenMOR subprocess.
 
@@ -248,7 +281,7 @@ class OpenMorUci:
         self._ready_ev = threading.Event()
         self._bestmove_ev = threading.Event()
         self._review_cancel = threading.Event()
-        self._listeners: list[queue.Queue] = []
+        self._listeners: list[_SseClient] = []
 
         self._current_options = {
             "Threads": max(1, min(4, (os.cpu_count() or 4) // 2)),
@@ -262,6 +295,7 @@ class OpenMorUci:
         }
         self._searching = False
         self._accept_info = False
+        self._search_gen = 0
         self._analysis_fen = chess.STARTING_FEN
         self._analysis_turn = chess.WHITE
         self._snapshot = {
@@ -289,20 +323,26 @@ class OpenMorUci:
             self._send_option(k, v)
         self._wait_ready()
 
-    def _send(self, cmd: str) -> None:
-        if self.proc.stdin is None:
-            return
-        self.proc.stdin.write(cmd + "\n")
-        self.proc.stdin.flush()
+    def _send(self, cmd: str) -> bool:
+        if self.proc.stdin is None or self.proc.poll() is not None:
+            return False
+        try:
+            self.proc.stdin.write(cmd + "\n")
+            self.proc.stdin.flush()
+            return True
+        except (BrokenPipeError, OSError):
+            return False
 
     def _send_option(self, name: str, val) -> None:
         sval = ("true" if val else "false") if isinstance(val, bool) else str(val)
         self._send(f"setoption name {name} value {sval}")
 
     def _wait_ready(self) -> None:
+        if self.proc.poll() is not None:
+            return
         self._ready_ev.clear()
-        self._send("isready")
-        self._ready_ev.wait(timeout=5.0)
+        if self._send("isready"):
+            self._ready_ev.wait(timeout=5.0)
 
     def _apply_options_locked(self, options: dict | None, skip_keys: tuple[str, ...] = ()) -> None:
         """Forward only modified UCI options to avoid unnecessary TT or thread resets."""
@@ -329,71 +369,83 @@ class OpenMorUci:
         return prefix
 
     def _stop_search_locked(self) -> None:
-        self._accept_info = False
-        if self._searching:
-            self._bestmove_ev.clear()
-            self._send("stop")
-            self._bestmove_ev.wait(timeout=2.0)
+        with self._state_lock:
+            self._search_gen += 1
+            self._accept_info = False
+            was_searching = self._searching
+            if was_searching:
+                self._bestmove_ev.clear()
+        if was_searching and self.proc.poll() is None:
+            if self._send("stop"):
+                self._bestmove_ev.wait(timeout=2.0)
+        with self._state_lock:
             self._searching = False
         self._wait_ready()
 
     def _broadcast(self, payload: dict) -> None:
-        """Push an event frame to all SSE subscribers without blocking the reader thread."""
-        dead = []
+        """Push an event frame to all SSE subscribers, coalescing bursts safely."""
         with self._state_lock:
             targets = list(self._listeners)
-        for q in targets:
-            try:
-                q.put_nowait(payload)
-            except queue.Full:
-                dead.append(q)
-        if dead:
-            with self._state_lock:
-                for q in dead:
-                    if q in self._listeners:
-                        self._listeners.remove(q)
+        for client in targets:
+            client.push(payload)
 
-    def subscribe(self) -> tuple[queue.Queue, dict]:
-        """Register an SSE client queue and return its queue plus a deep-copied snapshot."""
-        q: queue.Queue = queue.Queue(maxsize=64)
+    def subscribe(self) -> tuple[_SseClient, dict]:
+        """Register an SSE client mailbox and return it plus a deep-copied snapshot."""
+        client = _SseClient()
         with self._state_lock:
-            self._listeners.append(q)
+            self._listeners.append(client)
             snap = json.loads(json.dumps(self._snapshot))
-        return q, snap
+        return client, snap
 
-    def unsubscribe(self, q: queue.Queue) -> None:
+    def unsubscribe(self, client: _SseClient) -> None:
         with self._state_lock:
-            if q in self._listeners:
-                self._listeners.remove(q)
+            if client in self._listeners:
+                self._listeners.remove(client)
 
     def _read_loop(self) -> None:
         """Background stdout reader routing `readyok`, `bestmove`, and `info` replies."""
         assert self.proc.stdout is not None
-        for raw_line in self.proc.stdout:
-            line = raw_line.strip()
-            if not line:
-                continue
-            if line == "readyok":
-                self._ready_ev.set()
-                continue
-            if line.startswith("bestmove "):
-                parts = line.split()
-                bm = parts[1] if len(parts) > 1 else ""
-                pm = parts[3] if len(parts) > 3 and parts[2] == "ponder" else ""
-                with self._state_lock:
-                    self._searching = False
-                    self._snapshot["running"] = False
-                    self._snapshot["last_bestmove"] = bm
-                    self._snapshot["last_ponder"] = pm
-                    snap = json.loads(json.dumps(self._snapshot))
-                self._bestmove_ev.set()
-                self._broadcast({"type": "state", "data": snap})
-                continue
-            if line.startswith("info ") and self._accept_info:
-                self._parse_info_line(line)
+        try:
+            for raw_line in self.proc.stdout:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                if line == "readyok":
+                    self._ready_ev.set()
+                    continue
+                if line.startswith("bestmove "):
+                    parts = line.split()
+                    bm = parts[1] if len(parts) > 1 else ""
+                    pm = parts[3] if len(parts) > 3 and parts[2] == "ponder" else ""
+                    with self._state_lock:
+                        self._searching = False
+                        self._accept_info = False
+                        self._snapshot["running"] = False
+                        self._snapshot["last_bestmove"] = bm
+                        self._snapshot["last_ponder"] = pm
+                        snap = json.loads(json.dumps(self._snapshot))
+                    self._bestmove_ev.set()
+                    self._broadcast({"type": "state", "data": snap})
+                    continue
+                if line.startswith("info "):
+                    self._parse_info_line(line)
+        finally:
+            with self._state_lock:
+                self._searching = False
+                self._accept_info = False
+                self._snapshot["running"] = False
+            self._ready_ev.set()
+            self._bestmove_ev.set()
 
     def _parse_info_line(self, line: str) -> None:
         """Parse one UCI `info` line via token scanning and normalize scores to White POV."""
+        with self._state_lock:
+            if not self._accept_info:
+                return
+            gen = self._search_gen
+            fen = self._analysis_fen
+            turn = self._analysis_turn
+
         toks = line.split()
         i = 1
         depth = None
@@ -406,47 +458,50 @@ class OpenMorUci:
         hashfull = 0
         pv: list[str] = []
 
-        while i < len(toks):
-            t = toks[i]
-            if t == "depth" and i + 1 < len(toks):
-                depth = int(toks[i + 1])
-                i += 2
-            elif t == "seldepth" and i + 1 < len(toks):
-                seldepth = int(toks[i + 1])
-                i += 2
-            elif t == "multipv" and i + 1 < len(toks):
-                multipv = int(toks[i + 1])
-                i += 2
-            elif t == "score" and i + 2 < len(toks):
-                kind = toks[i + 1]
-                val = int(toks[i + 2])
-                if kind == "cp":
-                    score_cp = val
-                elif kind == "mate":
-                    score_mate = val
-                i += 3
-            elif t == "nodes" and i + 1 < len(toks):
-                nodes = int(toks[i + 1])
-                i += 2
-            elif t == "nps" and i + 1 < len(toks):
-                nps = int(toks[i + 1])
-                i += 2
-            elif t == "hashfull" and i + 1 < len(toks):
-                hashfull = int(toks[i + 1])
-                i += 2
-            elif t == "pv":
-                pv = toks[i + 1 :]
-                break
-            else:
-                i += 1
+        try:
+            while i < len(toks):
+                t = toks[i]
+                if t == "depth" and i + 1 < len(toks):
+                    depth = int(toks[i + 1])
+                    i += 2
+                elif t == "seldepth" and i + 1 < len(toks):
+                    seldepth = int(toks[i + 1])
+                    i += 2
+                elif t == "multipv" and i + 1 < len(toks):
+                    multipv = int(toks[i + 1])
+                    i += 2
+                elif t == "score" and i + 2 < len(toks):
+                    kind = toks[i + 1]
+                    val = int(toks[i + 2])
+                    if kind == "cp":
+                        score_cp = val
+                    elif kind == "mate":
+                        score_mate = val
+                    i += 3
+                elif t == "nodes" and i + 1 < len(toks):
+                    nodes = int(toks[i + 1])
+                    i += 2
+                elif t == "nps" and i + 1 < len(toks):
+                    nps = int(toks[i + 1])
+                    i += 2
+                elif t == "hashfull" and i + 1 < len(toks):
+                    hashfull = int(toks[i + 1])
+                    i += 2
+                elif t == "pv":
+                    pv = toks[i + 1 :]
+                    break
+                else:
+                    i += 1
+        except ValueError:
+            return
 
         if depth is None or (score_cp is None and score_mate is None):
             return
 
-        sign = 1 if self._analysis_turn == chess.WHITE else -1
+        sign = 1 if turn == chess.WHITE else -1
         white_cp = score_cp * sign if score_cp is not None else None
         white_mate = score_mate * sign if score_mate is not None else None
-        san_tokens = format_pv_san(self._analysis_fen, pv, limit=12)
+        san_tokens = format_pv_san(fen, pv, limit=12)
 
         entry = {
             "multipv": multipv,
@@ -460,7 +515,7 @@ class OpenMorUci:
         }
 
         with self._state_lock:
-            if not self._accept_info:
+            if not self._accept_info or self._search_gen != gen:
                 return
             if depth < int(self._snapshot.get("depth", 0)) and multipv == 1:
                 self._snapshot["lines"] = {}
@@ -509,14 +564,17 @@ class OpenMorUci:
 
             b = replay_position(start_fen, moves) if (start_fen or moves is not None) else chess.Board(fen)
             active_fen = b.fen()
-            self._analysis_fen = active_fen
-            self._analysis_turn = b.turn
-
             is_over = b.is_game_over(claim_draw=False)
+            should_run = bool(enabled and not is_over)
             with self._state_lock:
+                self._search_gen += 1
+                self._analysis_fen = active_fen
+                self._analysis_turn = b.turn
+                self._accept_info = should_run
+                self._searching = should_run
                 self._snapshot["fen"] = active_fen
                 self._snapshot["enabled"] = bool(enabled)
-                self._snapshot["running"] = bool(enabled and not is_over)
+                self._snapshot["running"] = should_run
                 self._snapshot["depth"] = 0
                 self._snapshot["seldepth"] = 0
                 self._snapshot["nodes"] = 0
@@ -528,14 +586,15 @@ class OpenMorUci:
 
             self._broadcast({"type": "state", "data": snap})
 
-            if enabled and not is_over:
-                self._accept_info = True
-                self._searching = True
-                if start_fen or moves is not None:
-                    self._send(self._build_position_cmd(start_fen, moves))
-                else:
-                    self._send(f"position fen {active_fen}")
-                self._send("go infinite")
+            if should_run:
+                pos_cmd = self._build_position_cmd(start_fen, moves) if (start_fen or moves is not None) else f"position fen {active_fen}"
+                if not (self._send(pos_cmd) and self._send("go infinite")):
+                    with self._state_lock:
+                        self._accept_info = False
+                        self._searching = False
+                        self._snapshot["running"] = False
+                        snap = json.loads(json.dumps(self._snapshot))
+                    self._broadcast({"type": "state", "data": snap})
             return snap
 
     def play_engine_move(
@@ -563,43 +622,45 @@ class OpenMorUci:
 
             b = replay_position(start_fen, moves) if (start_fen or moves is not None) else chess.Board(fen)
             active_fen = b.fen()
-            self._analysis_fen = active_fen
-            self._analysis_turn = b.turn
 
             with self._state_lock:
+                self._search_gen += 1
+                self._analysis_fen = active_fen
+                self._analysis_turn = b.turn
                 self._snapshot["fen"] = active_fen
                 self._snapshot["running"] = True
                 self._snapshot["lines"] = {}
                 self._snapshot["bestmove"] = ""
                 self._snapshot["last_bestmove"] = ""
                 self._snapshot["last_ponder"] = ""
+                self._accept_info = True
+                self._searching = True
+                self._bestmove_ev.clear()
 
-            self._accept_info = True
-            self._searching = True
-            self._bestmove_ev.clear()
-
-            if start_fen or moves is not None:
-                self._send(self._build_position_cmd(start_fen, moves))
-            else:
-                self._send(f"position fen {active_fen}")
-
+            pos_cmd = self._build_position_cmd(start_fen, moves) if (start_fen or moves is not None) else f"position fen {active_fen}"
             t0 = time.perf_counter()
             if mode == "clock" and wtime_ms is not None and btime_ms is not None:
                 wt = max(50, int(wtime_ms))
                 bt = max(50, int(btime_ms))
                 wi = max(0, int(winc_ms))
                 bi = max(0, int(binc_ms))
-                self._send(f"go wtime {wt} btime {bt} winc {wi} binc {bi}")
+                go_cmd = f"go wtime {wt} btime {bt} winc {wi} binc {bi}"
                 wait_s = max(6.0, max(wt, bt) / 1000.0 + 3.0)
             else:
                 mt = max(100, int(movetime_ms))
-                self._send(f"go movetime {mt}")
+                go_cmd = f"go movetime {mt}"
                 wait_s = max(5.0, mt / 1000.0 + 3.0)
 
-            self._bestmove_ev.wait(timeout=wait_s)
+            finished = False
+            if self._send(pos_cmd) and self._send(go_cmd):
+                finished = self._bestmove_ev.wait(timeout=wait_s)
             elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
-            self._accept_info = False
-            self._searching = False
+            if not finished:
+                self._stop_search_locked()
+            else:
+                with self._state_lock:
+                    self._accept_info = False
+                    self._searching = False
 
             if prev_mpv != 1:
                 self._send_option("MultiPV", prev_mpv)
@@ -665,19 +726,24 @@ class OpenMorUci:
                             }
                         )
                     else:
-                        self._analysis_fen = cur_fen
-                        self._analysis_turn = board.turn
                         with self._state_lock:
+                            self._search_gen += 1
+                            self._analysis_fen = cur_fen
+                            self._analysis_turn = board.turn
                             self._snapshot["lines"] = {}
                             self._snapshot["last_bestmove"] = ""
-                        self._accept_info = True
-                        self._searching = True
-                        self._bestmove_ev.clear()
-                        self._send(f"position fen {cur_fen}")
-                        self._send(f"go movetime {mt}")
-                        self._bestmove_ev.wait(timeout=max(4.0, mt / 1000.0 + 2.5))
-                        self._accept_info = False
-                        self._searching = False
+                            self._accept_info = True
+                            self._searching = True
+                            self._bestmove_ev.clear()
+                        finished = False
+                        if self._send(f"position fen {cur_fen}") and self._send(f"go movetime {mt}"):
+                            finished = self._bestmove_ev.wait(timeout=max(4.0, mt / 1000.0 + 2.5))
+                        if not finished:
+                            self._stop_search_locked()
+                        else:
+                            with self._state_lock:
+                                self._accept_info = False
+                                self._searching = False
                         with self._state_lock:
                             l1 = self._snapshot.get("lines", {}).get("1", {})
                             bm = self._snapshot.get("last_bestmove", "")
@@ -1006,22 +1072,23 @@ def make_handler(engine: OpenMorUci):
                 self.send_header("Cache-Control", "no-cache")
                 self.send_header("Connection", "keep-alive")
                 self.end_headers()
-                q, snap = engine.subscribe()
+                client, snap = engine.subscribe()
                 try:
                     self.wfile.write(f"data: {json.dumps({'type': 'state', 'data': snap})}\n\n".encode("utf-8"))
                     self.wfile.flush()
                     while True:
-                        try:
-                            msg = q.get(timeout=15.0)
-                            self.wfile.write(f"data: {json.dumps(msg)}\n\n".encode("utf-8"))
-                            self.wfile.flush()
-                        except queue.Empty:
+                        msgs = client.pop_all(timeout=15.0)
+                        if not msgs:
                             self.wfile.write(b": ping\n\n")
                             self.wfile.flush()
+                            continue
+                        for msg in msgs:
+                            self.wfile.write(f"data: {json.dumps(msg)}\n\n".encode("utf-8"))
+                        self.wfile.flush()
                 except Exception:
                     pass
                 finally:
-                    engine.unsubscribe(q)
+                    engine.unsubscribe(client)
                 return
 
             self.send_error(HTTPStatus.NOT_FOUND)

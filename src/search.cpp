@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstring>
 #include <iostream>
+#include <thread>
 
 // =============================================================================
 // search.cpp — Alpha-Beta Negamax, Quiescence, Lazy SMP, and Dark Forest
@@ -1003,6 +1004,8 @@ SearchResult Searcher::think(Board& board, const SearchLimits& limits, bool uci_
     // makes threads explore different depths and tree shapes across the shared
     // lockless TT with zero locking overhead.
     Score prev_score = 0;
+    Score last_mate_score = SCORE_NONE;
+    int mate_stable = 0;
     int start_depth = (thread_id_ > 0 && limits.max_depth >= 2) ? (1 + (thread_id_ & 1)) : 1;
     // Only thread 0 runs MultiPV > 1; helper threads always search pv_count = 1.
     int pv_count = (thread_id_ == 0)
@@ -1125,6 +1128,26 @@ SearchResult Searcher::think(Board& board, const SearchLimits& limits, bool uci_
         // Avoid burning clock on a single forced legal move once depth >= 4 (outside infinite mode).
         if (root_legal.size() == 1 && depth >= 4 && !limits.infinite) break;
 
+        // Once a single-PV forced mate stays stable well past the mating distance, stop
+        // deepening to avoid runaway high-depth check/mate tree explosions and wasted CPU.
+        // In infinite mode, thread 0 idles below until UCI `stop` arrives.
+        if (pv_count == 1 && std::abs(result.score) >= SCORE_MATE_IN) {
+            int mate_plies = SCORE_MATE - std::abs(result.score);
+            if (result.score == last_mate_score) {
+                ++mate_stable;
+            } else {
+                last_mate_score = result.score;
+                mate_stable = 1;
+            }
+            if ((limits.infinite || soft_limit_ms_ > 0) &&
+                mate_stable >= 8 && depth >= std::max(16, mate_plies + 10)) {
+                break;
+            }
+        } else {
+            last_mate_score = SCORE_NONE;
+            mate_stable = 0;
+        }
+
         // Soft clock check: stop cleanly between completed iterations.
         if (soft_limit_ms_ > 0) {
             auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -1220,6 +1243,14 @@ SearchResult Searcher::think(Board& board, const SearchLimits& limits, bool uci_
                     }
                 }
             }
+        }
+    }
+
+    // Per UCI protocol, `go infinite` must not emit `bestmove` until stopped.
+    if (thread_id_ == 0 && limits.infinite) {
+        while (!stop_.load(std::memory_order_relaxed) &&
+               !(shared_stop_ && shared_stop_->load(std::memory_order_relaxed))) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
     }
 

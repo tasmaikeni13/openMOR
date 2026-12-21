@@ -1319,6 +1319,7 @@
     state.userArrows = [];
     state.lines = {};
     state.depth = 0;
+    state.nps = 0;
 
     const moves = activeMovesUci();
     const info = await api("/api/state", { start_fen: state.startFen, moves });
